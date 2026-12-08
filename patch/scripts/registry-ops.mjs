@@ -18,7 +18,10 @@ import { join } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 
-const HANA = join(homedir(), '.hanako');
+// 2026-12-08：同 wardrobe-exec.mjs，宿主 home 已迁，支持 --hana-home / HANA_HOME。
+const argvHanaHome =
+  (process.argv.includes('--hana-home') && process.argv[process.argv.indexOf('--hana-home') + 1]) || '';
+const HANA = argvHanaHome || process.env.HANA_HOME || join(homedir(), '.hanako');
 
 function versionDirs() {
   const target = JSON.parse(readFileSync(join(HANA, 'artifacts', 'desktop-target.json'), 'utf8')).current;
