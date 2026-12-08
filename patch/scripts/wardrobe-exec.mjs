@@ -20,7 +20,13 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const HANA = join(homedir(), '.hanako');
+// 宿主 home 定位顺序（2026-12-08：Hana 支持 HANA_HOME 迁移，home 不再固定是 ~/.hanako）：
+//   1. --hana-home <path>（App 主进程从 sdk.dataDir 算出并显式传入，最可靠）
+//   2. 环境变量 HANA_HOME
+//   3. 回退 homedir()/.hanako（宿主未迁移时默认）
+const argvHanaHome =
+  (process.argv.includes('--hana-home') && process.argv[process.argv.indexOf('--hana-home') + 1]) || '';
+const HANA = argvHanaHome || process.env.HANA_HOME || join(homedir(), '.hanako');
 const APP_DATA = join(HANA, 'app-data', 'skin-wardrobe');
 const PENDING = join(APP_DATA, 'pending.json');
 const SKINS = join(APP_DATA, 'skins');
@@ -297,7 +303,7 @@ function registryOps(args) {
   const perm = process.permission
     ? ['--allow-fs-read=*', '--allow-fs-write=*', '--allow-child-process']
     : [];
-  const out = execFileSync(process.execPath, [...perm, REGISTRY_OPS, ...args], { encoding: 'utf8' });
+  const out = execFileSync(process.execPath, [...perm, REGISTRY_OPS, ...args, '--hana-home', HANA], { encoding: 'utf8' });
   return out;
 }
 
