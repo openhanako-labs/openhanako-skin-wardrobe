@@ -71,7 +71,7 @@ export default defineApp(async (sdk) => {
       : [];
     const node = await resolveNode();
     try {
-      const out = execFileSync(node, [...perm, script, '--apply'], {
+      const out = execFileSync(node, [...perm, script, '--hana-home', join(dataDir, '..', '..'), '--apply'], {
         encoding: 'utf8',
         maxBuffer: 32 * 1024 * 1024,
         windowsHide: true,
@@ -97,7 +97,7 @@ export default defineApp(async (sdk) => {
       : [];
     const node = await resolveNode();
     try {
-      const out = execFileSync(node, [...perm, script, 'report'], {
+      const out = execFileSync(node, [...perm, script, '--hana-home', join(dataDir, '..', '..'), 'report'], {
         encoding: 'utf8',
         maxBuffer: 8 * 1024 * 1024,
         windowsHide: true,
@@ -123,7 +123,7 @@ export default defineApp(async (sdk) => {
       : [];
     const node = await resolveNode();
     try {
-      const out = execFileSync(node, [...perm, script, 'apply', '--theme', themeId], {
+      const out = execFileSync(node, [...perm, script, '--hana-home', join(dataDir, '..', '..'), 'apply', '--theme', themeId], {
         encoding: 'utf8',
         maxBuffer: 32 * 1024 * 1024,
         windowsHide: true,
@@ -170,7 +170,7 @@ export default defineApp(async (sdk) => {
     if (Date.now() - hostIdsCache.at < 5000) return hostIdsCache.ids;
     hostIdsCache = { at: Date.now(), ids: null };
     try {
-      const HANA = join(process.env.USERPROFILE || process.env.HOME || '', '.hanako');
+      const HANA = process.env.HANA_HOME || join(process.env.USERPROFILE || process.env.HOME || '', '.hanako');
       const target = JSON.parse(readFileSync(join(HANA, 'artifacts', 'desktop-target.json'), 'utf8')).current;
       const rd = target.renderer.versionDir;
       const sd = target.server.versionDir;
@@ -346,7 +346,7 @@ export default defineApp(async (sdk) => {
       // 只读：宿主版本 + 有多少皮肤包已入库
       let host = null;
       try {
-        const p = join(process.env.USERPROFILE || process.env.HOME || '', '.hanako', 'artifacts', 'desktop-target.json');
+        const p = join(process.env.HANA_HOME || process.env.USERPROFILE || process.env.HOME || '', '.hanako', 'artifacts', 'desktop-target.json');
         const t = JSON.parse(readFileSync(p, 'utf8')).current;
         host = { renderer: t.renderer.version, server: t.server.version };
       } catch { host = null; }
