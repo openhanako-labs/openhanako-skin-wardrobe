@@ -1531,7 +1531,7 @@ function renderEgList(which, src, items) {
   for (const [folder, arr] of groups) {
     const gid = 'g' + (gi++);
     const folderLabel = (egState.folders[src] && egState.folders[src][folder]) || folder || '未分组';
-    let head = '<div class="eg-group-head"><button class="eg-fold" type="button" data-fold="' + gid + '" aria-expanded="true"><span class="eg-caret">▾</span><span class="eg-glabel">' + escapeHtml(folderLabel) + '（' + arr.length + '）</span></button>';
+    let head = '<div class="eg-group-head"><button class="eg-fold" type="button" data-fold="' + gid + '" aria-expanded="false"><span class="eg-caret">▸</span><span class="eg-glabel">' + escapeHtml(folderLabel) + '（' + arr.length + '）</span></button>';
     if (which === 'a') head += '<button class="eg-mini" data-rot="' + escapeHtml(folder) + '" data-src="' + escapeHtml(src) + '">本组轮播</button>';
     head += '</div>';
     const rows = [];
@@ -1547,7 +1547,7 @@ function renderEgList(which, src, items) {
         + '<span class="eg-kind">' + kindLabel + '</span>'
         + action + '</div>');
     });
-    html.push('<div class="eg-group">' + head + '<div class="eg-group-body" data-body="' + gid + '">' + rows.join('') + '</div></div>');
+    html.push('<div class="eg-group">' + head + '<div class="eg-group-body" data-body="' + gid + '" hidden>' + rows.join('') + '</div></div>');
   }
   host.innerHTML = html.join('');
   host.querySelectorAll('.eg-fold').forEach((b) => b.addEventListener('click', () => {
