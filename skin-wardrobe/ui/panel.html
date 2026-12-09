@@ -76,23 +76,8 @@
     </div>
 
     <section id="view-evergarden" class="view" hidden>
-      <nav class="subtabs" id="eg-tabs">
-        <button class="subtab is-on" data-eg="a" type="button">① 桌面壁纸</button>
-        <button class="subtab" data-eg="c" type="button">② 壁纸做皮肤</button>
-      </nav>
-
-      <div id="eg-pane-a" class="eg-pane">
-        <div class="eg-bar">
-          <span class="eg-cur" id="eg-current">读取桌面现状…</span>
-          <button id="eg-refresh-a" class="btn btn-quiet" type="button">刷新</button>
-        </div>
-        <div class="eg-screens" id="eg-screens"></div>
-        <div class="eg-src" id="eg-src-a"></div>
-        <div id="eg-list-a" class="eg-list"><p class="eg-hint">加载中…</p></div>
-      </div>
-
-      <div id="eg-pane-c" class="eg-pane" hidden>
-        <p class="eg-hint">选一张 Evergarden 壁纸作为背景，生成一个 Hana 皮肤（自动归入 <b>evergarden</b> 分组）。内置壁纸若未缓存会自动临时切换一次桌面来取图，随即还原。</p>
+      <div class="eg-pane">
+        <p class="eg-hint">选一张 Evergarden 壁纸作为背景，生成一个 Hana 皮肤（自动归入 <b>evergarden</b> 分组）。视频类会自动压缩成动图背景；内置图若未缓存会自动临时切一次桌面取图再还原。</p>
         <div class="eg-src" id="eg-src-c"></div>
         <div id="eg-list-c" class="eg-list"><p class="eg-hint">加载中…</p></div>
       </div>
