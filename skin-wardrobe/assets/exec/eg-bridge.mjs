@@ -6,7 +6,7 @@
  */
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, existsSync, readdirSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync, writeFileSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { join, extname, dirname } from 'node:path';
 
 function arg(name, def) { const i = process.argv.indexOf('--' + name); return i >= 0 ? process.argv[i + 1] : def; }
@@ -28,11 +28,15 @@ let EG_USERHOME = process.env.USERPROFILE || '';
 })();
 const IMG = process.env.EG_IMAGE || join('W:/', 'Games', 'Hanako', '.hanako', 'HanaData', 'apps', 'skin-wardrobe', 'assets', 'exec', 'eg-image.mjs');
 const FFMPEG = process.env.FFMPEG || join('W:/', 'Games', 'ffmpeg', 'bin', 'ffmpeg.exe');
+const PYTHON = process.env.HANA_PYTHON || (existsSync('C:\\Users\\Administrator\\AppData\\Local\\Programs\\Python\\Python312\\python.exe') ? 'C:\\Users\\Administrator\\AppData\\Local\\Programs\\Python\\Python312\\python.exe' : 'python');
+const WEBP_LOOP = join('W:/', 'Games', 'Hanako', '.hanako', 'HanaData', 'apps', 'skin-wardrobe', 'assets', 'wallpaper', 'webp_loop.py');
+const FFPROBE = FFMPEG.replace(/ffmpeg(\.exe)?$/i, 'ffprobe$1');
 const THUMB_DIR = join(process.cwd(), '.thumbs');
 function ensureThumbDir() { try { mkdirSync(THUMB_DIR, { recursive: true }); } catch (_) {} }
 function thumbDataUri(source, item) {
   if (!item || !item.id) return null;
   ensureThumbDir();
+  try { if (isWe(source)) { const e = weFind(item.title); if (e) { const key = String(source).replace(/[^a-z0-9]/gi, '_') + '_' + item.id + '.jpg'; const wc = join(THUMB_DIR, key); if (existsSync(wc)) return 'data:image/jpeg;base64,' + readFileSync(wc).toString('base64'); const pv = join(e.dir, e.preview); if (existsSync(pv)) { try { execFileSync(FFMPEG, ['-y','-hide_banner','-loglevel','error','-i',pv,'-vf','scale=420:-1','-q:v','4',wc], { timeout: 30000, windowsHide: true }); } catch (_) {} if (existsSync(wc)) return 'data:image/jpeg;base64,' + readFileSync(wc).toString('base64'); } } return null; } } catch (_) {}
   const cache = join(THUMB_DIR, source + '_' + item.id + '.jpg');
   try {
     if (existsSync(cache)) return 'data:image/jpeg;base64,' + readFileSync(cache).toString('base64');
@@ -48,6 +52,43 @@ function thumbDataUri(source, item) {
     if (existsSync(cache)) return 'data:image/jpeg;base64,' + readFileSync(cache).toString('base64');
   } catch (_) {}
   return null;
+}
+function isWe(source) { return !!source && (source === 'we' || String(source).indexOf('we-bridge') >= 0); }
+let _weIdx = { at: 0, map: null };
+function weIndex() {
+  if (_weIdx.map && Date.now() - _weIdx.at < 60000) return _weIdx.map;
+  const map = {}; const dirs = [];
+  try {
+    const reg = JSON.parse(readFileSync(join(EG_APPDATA, 'Evergarden', 'plugins', 'registry.json'), 'utf8'));
+    const p = reg && reg.plugins && reg.plugins['com.evergarden.we-bridge'];
+    if (p && Array.isArray(p.grants)) p.grants.forEach((g) => { if (g && g.path) dirs.push(g.path); });
+  } catch (_) {}
+  if (!dirs.length) dirs.push('E:\\SteamLibrary\\steamapps\\workshop\\content\\431960');
+  for (const d of dirs) { let subs = []; try { subs = readdirSync(d); } catch (_) { continue; } for (const s of subs) { const pj = join(d, s, 'project.json'); if (!existsSync(pj)) continue; try { const o = JSON.parse(readFileSync(pj, 'utf8')); const ti = o.title || s; if (!map[ti]) map[ti] = { dir: join(d, s), file: o.file || null, preview: o.preview || 'preview.jpg', type: o.type || '' }; } catch (_) {} } }
+  _weIdx = { at: Date.now(), map }; return map;
+}
+function weFind(title) { if (!title) return null; return weIndex()[title] || null; }
+function guessMime(p) { const e = extname(p).toLowerCase(); return e === '.mp4' ? 'video/mp4' : e === '.webm' ? 'video/webm' : e === '.mov' ? 'video/quicktime' : e === '.png' ? 'image/png' : e === '.webp' ? 'image/webp' : e === '.gif' ? 'image/gif' : 'image/jpeg'; }
+function servePath(res, p) { if (!p || !existsSync(p)) { j(res, 404, { ok: false, error: 'file not found' }); return; } let sz = 0; try { sz = statSync(p).size; } catch (_) {} if (sz > 64 * 1024 * 1024) { j(res, 413, { ok: false, error: '壁纸文件过大（' + Math.round(sz / 1048576) + 'MB），暂不支持直接取用' }); return; } const buf = readFileSync(p); res.writeHead(200, { 'content-type': guessMime(p), 'content-length': buf.length, 'cache-control': 'no-store' }); res.end(buf); }
+function resolveVideoPath(source, id, title) {
+  if (isWe(source)) { const e = weFind(title); if (e && e.type === 'video' && e.file) return join(e.dir, e.file); return null; }
+  if (source === 'local') { const r = videoResolve('local', id); return r.ok ? r.path : null; }
+  return null;
+}
+function convertVideoToWebp(videoPath) {
+  ensureThumbDir();
+  const base = join(THUMB_DIR, 'vjob_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6));
+  const fr = join(base, 'frames'); mkdirSync(fr, { recursive: true });
+  try {
+    execFileSync(FFMPEG, ['-y', '-hide_banner', '-loglevel', 'error', '-ss', '0', '-t', '6', '-i', videoPath, '-vf', 'scale=800:-2,fps=10', '-q:v', '2', join(fr, 'f%03d.png')], { timeout: 120000, windowsHide: true });
+    const webpPath = join(base, 'out.webp'); const posterPath = join(base, 'poster.jpg');
+    execFileSync(PYTHON, [WEBP_LOOP, fr, webpPath, posterPath, '8', '42', '10'], { timeout: 180000, windowsHide: true });
+    const webpBuf = readFileSync(webpPath);
+    const poster = existsSync(posterPath) ? 'data:image/jpeg;base64,' + readFileSync(posterPath).toString('base64') : null;
+    let w = 0, h = 0;
+    try { const o = execFileSync(FFPROBE, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', posterPath], { encoding: 'utf8', timeout: 20000 }); const d = o.trim().split(','); w = parseInt(d[0]) || 0; h = parseInt(d[1]) || 0; } catch (_) {}
+    return { data: 'data:image/webp;base64,' + webpBuf.toString('base64'), poster, width: w, height: h, bytes: webpBuf.length };
+  } finally { try { rmSync(base, { recursive: true, force: true }); } catch (_) {} }
 }
 
 function parseTail(out) {
@@ -124,7 +165,7 @@ const srv = http.createServer(async (req, res) => {
       if (u.searchParams.has('folder')) args.push('--folder', u.searchParams.get('folder'));
       try {
         const data = ctl(args);
-        try { (data.items || []).forEach((it) => { const t = thumbDataUri(src, it); if (t) it.thumb = t; }); } catch (_) {}
+        if (!isWe(src)) { try { (data.items || []).forEach((it) => { const t = thumbDataUri(src, it); if (t) it.thumb = t; }); } catch (_) {} }
         return j(res, 200, { ok: true, data });
       } catch (e) { return j(res, 200, { ok: false, error: errMsg(e) }); }
     }
@@ -150,9 +191,20 @@ const srv = http.createServer(async (req, res) => {
       if (!st) return j(res, 200, { ok: false, error: '找不到屏幕；Evergarden 可能未运行' });
       try { return j(res, 200, { ok: true, data: ctl(['stages.rotate', '--stage', st, '--source', b.source, '--group', b.group || '']) }); } catch (e) { return j(res, 200, { ok: false, error: errMsg(e) }); }
     }
+    if (req.method === 'GET' && p === '/vidskin') {
+      const src = u.searchParams.get('source'), id = u.searchParams.get('id'), title = u.searchParams.get('title');
+      if (!src || !id) return j(res, 400, { ok: false, error: 'source/id required' });
+      try {
+        const vp = resolveVideoPath(src, id, title);
+        if (!vp || !existsSync(vp)) return j(res, 404, { ok: false, error: '找不到该视频文件' });
+        const r = convertVideoToWebp(vp);
+        return j(res, 200, { ok: true, ...r });
+      } catch (e) { return j(res, 500, { ok: false, error: String((e && e.message) || e) }); }
+    }
     if (req.method === 'GET' && p === '/image') {
       const src = u.searchParams.get('source'); const id = u.searchParams.get('id'); const thumb = u.searchParams.get('thumb') === '1';
       if (!src || !id) return j(res, 400, { ok: false, error: 'source/id required' });
+      if (isWe(src)) { const e = weFind(u.searchParams.get('title')); if (!e) return j(res, 404, { ok: false, error: '未知小红车壁纸' }); const fp = (e.type === 'image' && e.file) ? join(e.dir, e.file) : join(e.dir, e.preview); return servePath(res, fp); }
       let r = img(src, id, thumb);
       if (r && !r.ok && r.code === 'not_cached' && src === 'builtin') { const c = await cacheBuiltin(id); if (c) r = img(src, id, thumb); }
       if (!r || !r.ok) return j(res, 404, { ok: false, code: r && r.code, error: (r && r.error) || '读取失败' });
@@ -161,6 +213,7 @@ const srv = http.createServer(async (req, res) => {
     if (req.method === 'GET' && p === '/video') {
       const src = u.searchParams.get('source'); const id = u.searchParams.get('id');
       if (!src || !id) return j(res, 400, { ok: false, error: 'source/id required' });
+      if (isWe(src)) { const e = weFind(u.searchParams.get('title')); if (!e) return j(res, 404, { ok: false, error: '未知小红车壁纸' }); const fp = (e.type === 'video' && e.file) ? join(e.dir, e.file) : join(e.dir, e.preview); return servePath(res, fp); }
       const r = videoResolve(src, id);
       if (!r.ok) return j(res, 404, { ok: false, error: r.error });
       try {
