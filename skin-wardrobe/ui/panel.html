@@ -58,13 +58,33 @@
       </div>
     </header>
 
-    <nav class="filters">
-      <div id="groups" class="group-chips"></div>
-      <label class="fav-only"><input type="checkbox" id="only-fav"> 只看收藏</label>
+    <!-- 顶层页签：皮肤库 / Evergarden 壁纸（各自独立分类）-->
+    <nav class="tabs" id="tabs">
+      <button class="tab is-on" data-tab="skins" type="button">皮肤库</button>
+      <button class="tab" data-tab="evergarden" type="button">Evergarden 壁纸</button>
     </nav>
 
-    <section class="wall-wrap">
-      <div id="wall" class="wall"></div>
+    <div id="view-skins" class="view">
+      <nav class="filters">
+        <div id="groups" class="group-chips"></div>
+        <label class="fav-only"><input type="checkbox" id="only-fav"> 只看收藏</label>
+      </nav>
+
+      <section class="wall-wrap">
+        <div id="wall" class="wall"></div>
+      </section>
+    </div>
+
+    <section id="view-evergarden" class="view" hidden>
+      <div class="eg-pane">
+        <div class="eg-ai-flow">
+          <div class="eg-ai-title">✨ 一句话造壁纸 / 皮肤</div>
+          <p class="eg-ai-text">直接对助手（奥菲莉娅）说：「做一张 <span class="eg-ai-eg">海边黄昏</span> 主题的壁纸」——我会生成图/动图，导入 Evergarden 当桌面壁纸，并顺手做成 Hana 皮肤（进「皮肤库 · AI」）。也可把任意图片/视频发我，一句话做壁纸/皮肤。生成源：云端 API 或本机 ComfyUI。</p>
+        </div>
+        <p class="eg-hint">下面是从 Evergarden 现成壁纸里挑一张做皮肤（自动归入 <b>evergarden</b> 分组）。视频类会自动压缩成动图背景；内置图若未缓存会自动临时切一次桌面取图再还原。</p>
+        <div class="eg-src" id="eg-src-c"></div>
+        <div id="eg-list-c" class="eg-list"><p class="eg-hint">加载中…</p></div>
+      </div>
     </section>
 
     <!-- 工作台：从零做一个新皮肤 -->

@@ -112,6 +112,7 @@ const state = {
   query: '',
   group: '',
   onlyFav: false,
+  tab: 'skins',
   /** 待提交的待办：packId -> op，避免连点产生一堆重复 */
   inflight: new Set(),
 };
@@ -1194,15 +1195,18 @@ function roundRect(ctx, x, y, w, h, r) {
 function openComposer() {
   buildAnsiGrid();
   cn.section.hidden = false;
-  el.wall.parentElement.hidden = true;
-  document.querySelector('.filters').hidden = true;
+  const vs = document.getElementById('view-skins');
+  const ve = document.getElementById('view-evergarden');
+  const tb = document.getElementById('tabs');
+  if (vs) vs.hidden = true;
+  if (ve) ve.hidden = true;
+  if (tb) tb.hidden = true;
   cn.name.focus();
 }
 
 function closeComposer() {
   cn.section.hidden = true;
-  el.wall.parentElement.hidden = false;
-  document.querySelector('.filters').hidden = false;
+  showTab(state.tab || 'skins');
 }
 
 cn.newBtn.addEventListener('click', () => { resetComposer(); openComposer(); });
@@ -1370,3 +1374,247 @@ cn.save.addEventListener('click', async () => {
     cn.save.disabled = false;
   }
 });
+
+/* ════════════════════════════════════════════════════════════════
+   Evergarden 联动前端（A 桌面壁纸 / C 壁纸做皮肤）
+   — 独立于皮肤库列表，走顶层页签
+   ════════════════════════════════════════════════════════════════ */
+const EG_SOURCES = [
+  { id: 'builtin', label: 'Hana 内置' },
+  { id: 'local', label: '本地' },
+  { id: 'journal', label: '刊物' },
+  { id: 'com.evergarden.we-bridge:we', label: 'Wallpaper Engine' },
+];
+const egState = { loaded: false, srcA: 'builtin', srcC: 'builtin', stages: null, itemsA: [], itemsC: [], folders: {}, applyTarget: '' };
+
+const tabsEl = document.getElementById('tabs');
+const viewSkinsEl = document.getElementById('view-skins');
+const viewEgEl = document.getElementById('view-evergarden');
+
+function showTab(tab) {
+  state.tab = tab;
+  if (tabsEl) tabsEl.hidden = false;
+  document.querySelectorAll('#tabs .tab').forEach((b) => b.classList.toggle('is-on', b.dataset.tab === tab));
+  if (viewSkinsEl) viewSkinsEl.hidden = tab !== 'skins';
+  if (viewEgEl) viewEgEl.hidden = tab !== 'evergarden';
+  if (tab === 'evergarden') ensureEgLoaded();
+}
+document.querySelectorAll('#tabs .tab').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
+
+function showEgPane(which) {
+  document.querySelectorAll('#eg-tabs .subtab').forEach((b) => b.classList.toggle('is-on', b.dataset.eg === which));
+  const a = document.getElementById('eg-pane-a');
+  const c = document.getElementById('eg-pane-c');
+  if (a) a.hidden = which !== 'a';
+  if (c) c.hidden = which !== 'c';
+}
+document.querySelectorAll('#eg-tabs .subtab').forEach((b) => b.addEventListener('click', () => showEgPane(b.dataset.eg)));
+
+async function apiBlob(path) {
+  const res = await hana.api.fetch(path, { method: 'GET' });
+  if (!res.ok) {
+    let t = ''; try { t = await res.text(); } catch (_) {}
+    let msg = 'HTTP ' + res.status;
+    try { const j = JSON.parse(t); if (j && j.error) msg += ' · ' + j.error; } catch (_) { if (t) msg += ' · ' + t.slice(0, 80); }
+    throw new Error(msg);
+  }
+  return await res.blob();
+}
+
+function ensureEgLoaded() {
+  if (egState.loaded) return;
+  egState.loaded = true;
+  buildEgSources('a');
+  buildEgSources('c');
+  loadEgStages();
+  loadEgItems('a');
+  loadEgItems('c');
+}
+
+function buildEgSources(which) {
+  const host = document.getElementById('eg-src-' + which);
+  if (!host) return;
+  const cur = which === 'a' ? egState.srcA : egState.srcC;
+  host.innerHTML = '';
+  EG_SOURCES.forEach((s) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'eg-chip' + (s.id === cur ? ' is-on' : '');
+    b.textContent = s.label;
+    b.addEventListener('click', () => {
+      if (which === 'a') egState.srcA = s.id; else egState.srcC = s.id;
+      buildEgSources(which);
+      loadEgItems(which);
+    });
+    host.appendChild(b);
+  });
+}
+
+async function loadEgStages() {
+  const curEl = document.getElementById('eg-current');
+  try {
+    const r = await api('GET', '/eg/stages');
+    if (r && r.ok && r.data && Array.isArray(r.data.stages)) {
+      egState.stages = r.data.stages;
+      egState.mode = r.data.mode || null;
+      const parts = r.data.stages.map((s) => cleanDisp(s.displayName || s.displayId) + '：' + ((s.wallpaper && s.wallpaper.title) || (s.wallpaper && s.wallpaper.item) || '—'));
+      if (curEl) curEl.textContent = '当前桌面 ┃ ' + parts.join('　·　');
+      renderEgScreens();
+    } else if (curEl) {
+      curEl.textContent = '读不到桌面现状：' + ((r && r.error) || '未知');
+    }
+  } catch (e) {
+    if (curEl) curEl.textContent = '读不到桌面现状：' + e.message;
+  }
+}
+function cleanDisp(s) {
+  const t = String(s || '屏');
+  const parts = t.split(/[\\]+/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : t;
+}
+function renderEgScreens() {
+  const host = document.getElementById('eg-screens');
+  if (!host) return;
+  const stages = egState.stages || [];
+  host.innerHTML = '';
+  const mk = (label, val) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'eg-screen' + (egState.applyTarget === val ? ' is-on' : '');
+    b.textContent = label;
+    b.addEventListener('click', () => { egState.applyTarget = val; renderEgScreens(); });
+    host.appendChild(b);
+  };
+  mk('所有屏幕', '');
+  stages.forEach((s) => { mk((s.primary ? '主屏 · ' : '副屏 · ') + cleanDisp(s.displayName || s.displayId), s.id); });
+}
+
+async function loadEgItems(which) {
+  const host = document.getElementById('eg-list-' + which);
+  const src = which === 'a' ? egState.srcA : egState.srcC;
+  if (!host) return;
+  host.innerHTML = '<p class="eg-hint">加载中…</p>';
+  try {
+    const [r, rf] = await Promise.all([
+      api('GET', '/eg/items?source=' + encodeURIComponent(src)),
+      api('GET', '/eg/folders?source=' + encodeURIComponent(src)).catch(() => null),
+    ]);
+    if (rf && rf.ok && rf.data && Array.isArray(rf.data.folders)) {
+      const m = {}; rf.data.folders.forEach((f) => { if (f && f.id) m[f.id] = f.title || f.id; }); egState.folders[src] = m;
+    }
+    if (!r || !r.ok || !r.data) {
+      host.innerHTML = '<p class="eg-hint">读取失败：' + escapeHtml((r && r.error) || '未知') + '</p>';
+      return;
+    }
+    const items = r.data.items || [];
+    if (which === 'a') egState.itemsA = items; else egState.itemsC = items;
+    renderEgList(which, src, items);
+  } catch (e) {
+    host.innerHTML = '<p class="eg-hint">读取失败：' + escapeHtml(e.message) + '</p>';
+  }
+}
+
+function egCurrentSet() {
+  const set = new Set();
+  (egState.stages || []).forEach((s) => { if (s.wallpaper && s.wallpaper.item) set.add(s.wallpaper.source + '/' + s.wallpaper.item); });
+  return set;
+}
+
+function renderEgList(which, src, items) {
+  const host = document.getElementById('eg-list-' + which);
+  if (!host) return;
+  if (!items.length) { host.innerHTML = '<p class="eg-hint">这个源没有壁纸。</p>'; return; }
+  const curSet = egCurrentSet();
+  const groups = new Map();
+  items.forEach((it) => { const f = it.folder || ''; if (!groups.has(f)) groups.set(f, []); groups.get(f).push(it); });
+  const html = [];
+  let gi = 0;
+  for (const [folder, arr] of groups) {
+    const gid = 'g' + (gi++);
+    const folderLabel = (egState.folders[src] && egState.folders[src][folder]) || folder || '未分组';
+    let head = '<div class="eg-group-head"><button class="eg-fold" type="button" data-fold="' + gid + '" aria-expanded="false"><span class="eg-caret">▸</span><span class="eg-glabel">' + escapeHtml(folderLabel) + '（' + arr.length + '）</span></button>';
+    if (which === 'a') head += '<button class="eg-mini" data-rot="' + escapeHtml(folder) + '" data-src="' + escapeHtml(src) + '">本组轮播</button>';
+    head += '</div>';
+    const rows = [];
+    arr.forEach((it) => {
+      const isCur = curSet.has((it.source || src) + '/' + it.id);
+      const kindLabel = it.kind === 'video' ? '视频' : (it.kind === 'scene' ? '场景' : (it.kind === 'web' ? '网页' : '图片'));
+      const S = ' data-src="' + escapeHtml(it.source || src) + '" data-item="' + escapeHtml(it.id) + '" data-title="' + escapeHtml(it.title || it.id) + '" data-kind="' + escapeHtml(it.kind || 'image') + '"';
+      const action = which === 'a'
+        ? '<button class="eg-mini eg-apply"' + S + '>' + (isCur ? '当前' : '设为桌面') + '</button>'
+        : '<button class="eg-mini eg-make"' + S + '>做皮肤</button>';
+      const thumbHtml = it.thumb ? '<img class="eg-thumb" alt="" src="' + it.thumb + '">' : '<span class="eg-thumb eg-thumb-ph"></span>';
+      rows.push('<div class="eg-row' + (isCur ? ' is-cur' : '') + '">'
+        + thumbHtml
+        + '<span class="eg-name">' + escapeHtml(it.title || it.id) + '</span>'
+        + '<span class="eg-kind">' + kindLabel + '</span>'
+        + action + '</div>');
+    });
+    html.push('<div class="eg-group">' + head + '<div class="eg-group-body" data-body="' + gid + '" hidden>' + rows.join('') + '</div></div>');
+  }
+  host.innerHTML = html.join('');
+  host.querySelectorAll('.eg-fold').forEach((b) => b.addEventListener('click', () => {
+    const body = host.querySelector('[data-body="' + b.dataset.fold + '"]');
+    if (!body) return;
+    const open = body.hidden; // currently hidden -> will open
+    body.hidden = !open;
+    b.setAttribute('aria-expanded', open ? 'true' : 'false');
+    const car = b.querySelector('.eg-caret'); if (car) car.textContent = open ? '▾' : '▸';
+  }));
+  host.querySelectorAll('.eg-apply').forEach((b) => b.addEventListener('click', () => egApply(b.dataset.src, b.dataset.item, b.dataset.title)));
+  host.querySelectorAll('.eg-make').forEach((b) => b.addEventListener('click', () => makeSkinFromEg(b.dataset.src, b.dataset.item, b.dataset.title, b.dataset.kind)));
+  host.querySelectorAll('[data-rot]').forEach((b) => b.addEventListener('click', () => egRotate(b.dataset.src, b.dataset.rot)));
+}
+
+async function egApply(source, item, title) {
+  const tgt = egState.applyTarget || '';
+  setStatus('设置桌面壁纸：' + (title || item) + '…');
+  try {
+    const r = await api('POST', '/eg/apply', { source, item, stage: tgt || undefined });
+    if (r && r.ok) { setStatus('已设为桌面：' + (title || item)); await loadEgStages(); renderEgList('a', egState.srcA, egState.itemsA); }
+    else setStatus('设置失败：' + ((r && r.error) || '未知'));
+  } catch (e) { setStatus('设置失败：' + e.message); }
+}
+
+async function egRotate(source, folder) {
+  setStatus('开启本组轮播…');
+  try {
+    const r = await api('POST', '/eg/rotate', { source, group: folder || '' });
+    if (r && r.ok) setStatus('已对本组开启轮播（' + (folder || '未分组') + '）');
+    else setStatus('轮播失败：' + ((r && r.error) || '未知'));
+  } catch (e) { setStatus('轮播失败：' + e.message); }
+}
+
+async function makeSkinFromEg(source, item, title, kind) {
+  const isVid = kind === 'video' || (source === 'journal' && kind === 'scene');
+  setStatus((isVid ? '正在下载并压缩视频' : '正在取图') + '「' + (title || item) + '」…');
+  try {
+    resetComposer();
+    cn.group.value = 'evergarden';
+    cn.name.value = title || item;
+    cn.id.value = 'eg-' + (slugify(item) || Date.now().toString(36).slice(-5));
+    cn.id.dataset.touched = '1';
+    if (isVid) {
+      const r = await api('GET', '/eg/vidskin?source=' + encodeURIComponent(source) + '&id=' + encodeURIComponent(item) + '&title=' + encodeURIComponent(title || ''));
+      if (!r || !r.ok || !r.data) throw new Error((r && r.error) || '视频压缩失败');
+      comp.bg = { data: r.data, mime: 'image/webp', w: r.width || 0, h: r.height || 0, motion: 'animated-image', poster: r.poster || null };
+      openComposer();
+      renderBgPreview(false);
+      cn.status.textContent = '已把视频压缩成动图背景（' + (r.width || '?') + '×' + (r.height || '?') + '，约 ' + Math.round((r.bytes || 0) / 1024) + 'KB），调色后点『生成并入库』';
+    } else {
+      const blob = await apiBlob('/eg/image?source=' + encodeURIComponent(source) + '&id=' + encodeURIComponent(item) + '&title=' + encodeURIComponent(title || ''));
+      const type = blob.type || 'image/jpeg';
+      const ext = type.indexOf('png') >= 0 ? 'png' : (type.indexOf('webp') >= 0 ? 'webp' : 'jpg');
+      const file = new File([blob], (title || item) + '.' + ext, { type });
+      openComposer();
+      await loadBackground(file, 'dark');
+      cn.status.textContent = '已从 Evergarden 壁纸「' + (title || item) + '」载入背景，调色后点『生成并入库』（分组 evergarden）';
+    }
+    setStatus('已载入，正在工作台编辑…');
+  } catch (e) {
+    setStatus((isVid ? '压缩失败：' : '取图失败：') + e.message + '（' + (title || item) + '）');
+  }
+}
+
+const egRefreshBtn = document.getElementById('eg-refresh-a');
+if (egRefreshBtn) egRefreshBtn.addEventListener('click', () => { loadEgStages(); loadEgItems('a'); loadEgItems('c'); });

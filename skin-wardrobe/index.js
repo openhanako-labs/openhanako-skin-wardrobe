@@ -69,9 +69,12 @@ export default defineApp(async (sdk) => {
     const perm = process.permission
       ? ['--allow-fs-read=*', '--allow-fs-write=*', '--allow-child-process']
       : [];
+    // 宿主 home：从宿主注入的 dataDir（<HanaData>/app-data/skin-wardrobe）反推，
+    // 比依赖环境变量/宿主是否迁移更可靠（2026-12-08 迁移后 home 在 HANA_HOME 下）。
+    const hanaHome = join(dataDir, '..', '..');
     const node = await resolveNode();
     try {
-      const out = execFileSync(node, [...perm, script, '--hana-home', join(dataDir, '..', '..'), '--apply'], {
+      const out = execFileSync(node, [...perm, script, '--hana-home', hanaHome, '--apply'], {
         encoding: 'utf8',
         maxBuffer: 32 * 1024 * 1024,
         windowsHide: true,
@@ -95,9 +98,10 @@ export default defineApp(async (sdk) => {
     const perm = process.permission
       ? ['--allow-fs-read=*', '--allow-fs-write=*', '--allow-child-process']
       : [];
+    const hanaHome = join(dataDir, '..', '..');
     const node = await resolveNode();
     try {
-      const out = execFileSync(node, [...perm, script, '--hana-home', join(dataDir, '..', '..'), 'report'], {
+      const out = execFileSync(node, [...perm, script, '--hana-home', hanaHome, 'report'], {
         encoding: 'utf8',
         maxBuffer: 8 * 1024 * 1024,
         windowsHide: true,
@@ -121,9 +125,10 @@ export default defineApp(async (sdk) => {
     const perm = process.permission
       ? ['--allow-fs-read=*', '--allow-fs-write=*', '--allow-child-process']
       : [];
+    const hanaHome = join(dataDir, '..', '..');
     const node = await resolveNode();
     try {
-      const out = execFileSync(node, [...perm, script, '--hana-home', join(dataDir, '..', '..'), 'apply', '--theme', themeId], {
+      const out = execFileSync(node, [...perm, script, '--hana-home', hanaHome, 'apply', '--theme', themeId], {
         encoding: 'utf8',
         maxBuffer: 32 * 1024 * 1024,
         windowsHide: true,
@@ -610,6 +615,75 @@ export default defineApp(async (sdk) => {
       return c.json({ ok: true, stage: job.stage, message: job.message,
         elapsed: Math.round((Date.now() - job.at) / 1000), result: job.result, error: job.error });
     });
+
+    /* ── Evergarden 联动（A 控制桌面壁纸 + C 取图/取视频做皮肤）──
+       App 在沙箱里直接 spawn 碰不到 Evergarden 控制套接字，改用「宿主托管运行时」：
+       由宿主以 local-machine 起 assets/exec/eg-bridge.mjs（普通权限），App 经 sdk.runtime.fetch 访问。
+       运行时随 App 生命周期，无外部脚本、无开机自启。 */
+    let egRtPromise = null;
+    function ensureEgRuntime() {
+      if (egRtPromise) return egRtPromise;
+      egRtPromise = (async () => {
+        if (!sdk.runtime || typeof sdk.runtime.start !== 'function') throw new Error('宿主 ctx.runtime 不可用（app/runtime.execute 未授予？）');
+        const port = 39000 + Math.floor(Math.random() * 12000);
+        const readyMarker = 'EGERADY' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+        const rt = await sdk.runtime.start({
+          runtime: 'node', entry: 'assets/exec/eg-bridge.mjs', profile: 'local-machine',
+          network: 'external', cwd: dataDir,
+          args: ['--port', String(port), '--ready', readyMarker],
+          service: { port, readyMarker },
+        });
+        const runtimeId = rt && rt.runtimeId;
+        if (!runtimeId) throw new Error('runtime.start 未返回 runtimeId：' + JSON.stringify(rt || null));
+        for (let i = 0; i < 60; i++) {
+          await new Promise((r) => setTimeout(r, 150));
+          let info = null; try { info = await sdk.runtime.get(runtimeId); } catch (_) {}
+          const svc = info && info.service;
+          if (info && (info.state === 'ready' || (svc && svc.state === 'ready'))) { try { sdk.logger.info('eg runtime ready ' + runtimeId); } catch (_) {} return runtimeId; }
+          if (info && (info.state === 'failed' || info.state === 'exited')) throw new Error('eg runtime ' + info.state);
+        }
+        return runtimeId;
+      })().catch((e) => { egRtPromise = null; throw e; });
+      return egRtPromise;
+    }
+    const egQ = (c, k) => encodeURIComponent(c.req.query(k) || '');
+    async function egProxy(c, path, method, bodyObj) {
+      try {
+        const runtimeId = await ensureEgRuntime();
+        const init = { timeoutMs: 30000 };
+        if (method === 'POST') { init.method = 'POST'; init.headers = { 'content-type': 'application/json' }; init.body = JSON.stringify(bodyObj || {}); }
+        const res = await sdk.runtime.fetch(runtimeId, path, init);
+        const txt = await res.text();
+        let obj; try { obj = JSON.parse(txt); } catch { obj = { ok: false, error: (txt || '').slice(0, 200) }; }
+        return c.json(obj);
+      } catch (e) {
+        return c.json({ ok: false, error: 'Evergarden 运行时不可用：' + ((e && e.message) || e) });
+      }
+    }
+    async function egBinary(c, path, defCt) {
+      try {
+        const runtimeId = await ensureEgRuntime();
+        const res = await sdk.runtime.fetch(runtimeId, path, { timeoutMs: 30000 });
+        if (!res.ok) { const t = await res.text(); let obj; try { obj = JSON.parse(t); } catch { obj = { ok: false, error: (t || '').slice(0, 200) }; } return c.json(obj, res.status); }
+        const ct = res.headers.get('content-type') || defCt;
+        const ab = await res.arrayBuffer();
+        return c.body(Buffer.from(ab), 200, { 'content-type': ct, 'cache-control': 'no-store' });
+      } catch (e) {
+        return c.json({ ok: false, error: 'Evergarden 运行时不可用：' + ((e && e.message) || e) }, 502);
+      }
+    }
+    app.get('/eg/device', (c) => egProxy(c, '/device', 'GET'));
+    app.get('/eg/stages', (c) => egProxy(c, '/stages', 'GET'));
+    app.get('/eg/sources', (c) => egProxy(c, '/sources', 'GET'));
+    app.get('/eg/folders', (c) => egProxy(c, '/folders?source=' + egQ(c, 'source'), 'GET'));
+    app.get('/eg/items', (c) => egProxy(c, '/items?source=' + egQ(c, 'source'), 'GET'));
+    app.post('/eg/apply', async (c) => { const b = await c.req.json().catch(() => ({})); return egProxy(c, '/apply', 'POST', b); });
+    app.post('/eg/rotate', async (c) => { const b = await c.req.json().catch(() => ({})); return egProxy(c, '/rotate', 'POST', b); });
+    app.get('/eg/image', (c) => egBinary(c, '/image?source=' + egQ(c, 'source') + '&id=' + egQ(c, 'id') + '&title=' + egQ(c, 'title') + (c.req.query('thumb') === '1' ? '&thumb=1' : ''), 'application/octet-stream'));
+    app.get('/eg/video', (c) => egBinary(c, '/video?source=' + egQ(c, 'source') + '&id=' + egQ(c, 'id') + '&title=' + egQ(c, 'title'), 'video/mp4'));
+    app.get('/eg/vidskin', (c) => egProxy(c, '/vidskin?source=' + egQ(c, 'source') + '&id=' + egQ(c, 'id') + '&title=' + egQ(c, 'title'), 'GET'));
+    // 启动即预热托管运行时（随 App 生命周期，用户零动作）
+    ensureEgRuntime().catch((e) => { try { sdk.logger.warn('eg prewarm: ' + ((e && e.message) || e)); } catch (_) {} });
   });
 
   /* ── 主题 Tokens（只读导出，给其他插件消费）──
