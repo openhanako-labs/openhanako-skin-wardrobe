@@ -87,6 +87,7 @@ html, body {
   gap: var(--sp-3); flex-shrink: 0;
 }
 .group-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.group-chips .chip { font-size: 12.5px; padding: 5px 14px; }
 .chip {
   padding: 3px 12px; border-radius: 999px; font-size: 11px; cursor: pointer;
   border: 1px solid color-mix(in srgb, var(--text, #EDEDED) 14%, transparent);
@@ -430,3 +431,62 @@ body[data-ui="dark"] {
 body:not([data-ui]) .icon-btn .ic-auto { display: block; }
 body[data-ui="light"] .icon-btn .ic-sun { display: block; }
 body[data-ui="dark"] .icon-btn .ic-moon { display: block; }
+
+/* ── 顶层页签：皮肤库 / Evergarden 壁纸 ── */
+.tabs { display: flex; gap: 6px; padding: 8px 18px 0; border-bottom: 1px solid var(--border, #EDEDED24); }
+.tab {
+  appearance: none; border: none; background: transparent; cursor: pointer;
+  color: color-mix(in srgb, var(--text, #EDEDED) 55%, transparent);
+  font-size: 13px; padding: 8px 12px 9px; border-bottom: 2px solid transparent;
+  margin-bottom: -1px; letter-spacing: .02em;
+}
+.tab:hover { color: var(--text, #EDEDED); }
+.tab.is-on { color: var(--text, #EDEDED); border-bottom-color: var(--accent, #B08155); font-weight: 600; }
+.view:not([hidden]) { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+
+/* ── Evergarden：二级页签 + 面板 ── */
+.subtabs { display: flex; gap: 8px; padding: 12px 18px 4px; flex-shrink: 0; }
+.subtab {
+  appearance: none; cursor: pointer; font-size: 12.5px; padding: 6px 12px; border-radius: 999px;
+  border: 1px solid var(--border, #EDEDED24); background: transparent;
+  color: color-mix(in srgb, var(--text, #EDEDED) 62%, transparent);
+}
+.subtab.is-on { color: var(--text, #EDEDED); border-color: var(--accent, #B08155); background: color-mix(in srgb, var(--accent, #B08155) 14%, transparent); }
+.eg-pane:not([hidden]) { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; padding: 6px 18px 18px; }
+.eg-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 6px 0 10px; flex-shrink: 0; }
+.eg-cur { font-size: 12px; color: color-mix(in srgb, var(--text, #EDEDED) 70%, transparent); }
+.eg-hint { font-size: 12px; color: color-mix(in srgb, var(--text, #EDEDED) 55%, transparent); line-height: 1.6; margin: 6px 0; flex-shrink: 0; }
+.eg-src { display: flex; gap: 8px; margin: 4px 0 12px; flex-wrap: wrap; flex-shrink: 0; }
+.eg-screens { display: flex; gap: 8px; margin: 2px 0 8px; flex-wrap: wrap; flex-shrink: 0; }
+.eg-screen { appearance: none; cursor: pointer; font-size: 12px; padding: 4px 12px; border-radius: 999px; border: 1px dashed var(--border, #EDEDED24); background: transparent; color: color-mix(in srgb, var(--text, #EDEDED) 62%, transparent); }
+.eg-screen.is-on { border-style: solid; color: var(--text, #EDEDED); border-color: var(--accent, #B08155); background: color-mix(in srgb, var(--accent, #B08155) 14%, transparent); }
+.eg-chip {
+  appearance: none; cursor: pointer; font-size: 12px; padding: 5px 12px; border-radius: 999px;
+  border: 1px solid var(--border, #EDEDED24); background: transparent;
+  color: color-mix(in srgb, var(--text, #EDEDED) 62%, transparent);
+}
+.eg-chip.is-on { color: var(--text, #EDEDED); border-color: var(--accent, #B08155); background: color-mix(in srgb, var(--accent, #B08155) 14%, transparent); }
+.eg-list { border: 1px solid var(--border, #EDEDED24); border-radius: 12px; overflow-y: auto; min-height: 0; flex: 1 1 auto; }
+.eg-group { border-top: 1px solid var(--border, #EDEDED24); }
+.eg-group:first-child { border-top: none; }
+.eg-group-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 8px 12px; font-size: 12px; font-weight: 600;
+  color: color-mix(in srgb, var(--text, #EDEDED) 78%, transparent);
+  background: color-mix(in srgb, var(--text, #EDEDED) 5%, transparent);
+}
+.eg-group .eg-group-head { border-top: none; }
+.eg-fold { appearance: none; background: transparent; border: none; cursor: pointer; display: flex; align-items: center; gap: 6px; font: inherit; color: inherit; padding: 0; flex: 1; text-align: left; }
+.eg-caret { width: 14px; display: inline-block; opacity: .75; }
+.eg-glabel { font-size: 12px; font-weight: 600; }
+.eg-row { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-top: 1px solid color-mix(in srgb, var(--border, #EDEDED24) 60%, transparent); }
+.eg-row.is-cur { background: color-mix(in srgb, var(--accent, #B08155) 10%, transparent); }
+.eg-name { flex: 1; font-size: 13px; color: var(--text, #EDEDED); }
+.eg-kind { font-size: 11px; color: color-mix(in srgb, var(--text, #EDEDED) 45%, transparent); }
+.eg-mini {
+  appearance: none; cursor: pointer; font-size: 12px; padding: 4px 10px; border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--accent, #B08155) 55%, transparent);
+  background: transparent; color: var(--accent, #B08155); white-space: nowrap;
+}
+.eg-mini:hover { background: color-mix(in srgb, var(--accent, #B08155) 16%, transparent); }
+.eg-row.is-cur .eg-mini { border-color: transparent; color: color-mix(in srgb, var(--text, #EDEDED) 60%, transparent); cursor: default; }
