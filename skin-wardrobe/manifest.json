@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "skin-wardrobe",
   "name": "衣橱 · 皮肤库",
-  "version": "0.7.14",
+  "version": "0.8.1",
   "entry": "index.js",
   "description": "导入、预览、应用 SKINPACK 皮肤包；支持暗/亮双套与动图壁纸；内置待办执行器，启用即写宿主注册表（重启 Hana 生效）。",
   "capabilities": [
@@ -11,8 +11,19 @@
     "app/themes.read",
     "app/themes.manage",
     "app/themes.apply",
-    "app/services.provide"
+    "app/services.provide",
+    "app/runtime.execute",
+    "app/runtime.local-machine",
+    "app/runtime.network",
+    "app/resources.read"
   ],
+  "network": {
+    "allowedHosts": ["127.0.0.1"],
+    "methods": ["GET", "POST"],
+    "allowLocalhost": true,
+    "defaultTimeoutMs": 30000,
+    "maxResponseBytes": 67108864
+  },
   "contributes": {
     "cards": [
       {
