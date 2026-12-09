@@ -679,8 +679,9 @@ export default defineApp(async (sdk) => {
     app.get('/eg/items', (c) => egProxy(c, '/items?source=' + egQ(c, 'source'), 'GET'));
     app.post('/eg/apply', async (c) => { const b = await c.req.json().catch(() => ({})); return egProxy(c, '/apply', 'POST', b); });
     app.post('/eg/rotate', async (c) => { const b = await c.req.json().catch(() => ({})); return egProxy(c, '/rotate', 'POST', b); });
-    app.get('/eg/image', (c) => egBinary(c, '/image?source=' + egQ(c, 'source') + '&id=' + egQ(c, 'id') + (c.req.query('thumb') === '1' ? '&thumb=1' : ''), 'application/octet-stream'));
-    app.get('/eg/video', (c) => egBinary(c, '/video?source=' + egQ(c, 'source') + '&id=' + egQ(c, 'id'), 'video/mp4'));
+    app.get('/eg/image', (c) => egBinary(c, '/image?source=' + egQ(c, 'source') + '&id=' + egQ(c, 'id') + '&title=' + egQ(c, 'title') + (c.req.query('thumb') === '1' ? '&thumb=1' : ''), 'application/octet-stream'));
+    app.get('/eg/video', (c) => egBinary(c, '/video?source=' + egQ(c, 'source') + '&id=' + egQ(c, 'id') + '&title=' + egQ(c, 'title'), 'video/mp4'));
+    app.get('/eg/vidskin', (c) => egProxy(c, '/vidskin?source=' + egQ(c, 'source') + '&id=' + egQ(c, 'id') + '&title=' + egQ(c, 'title'), 'GET'));
     // 启动即预热托管运行时（随 App 生命周期，用户零动作）
     ensureEgRuntime().catch((e) => { try { sdk.logger.warn('eg prewarm: ' + ((e && e.message) || e)); } catch (_) {} });
   });
