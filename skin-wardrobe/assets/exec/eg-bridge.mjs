@@ -6,7 +6,7 @@
  */
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, existsSync, readdirSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join, extname, dirname } from 'node:path';
 
 function arg(name, def) { const i = process.argv.indexOf('--' + name); return i >= 0 ? process.argv[i + 1] : def; }
@@ -27,6 +27,28 @@ let EG_USERHOME = process.env.USERPROFILE || '';
   } catch (_) {}
 })();
 const IMG = process.env.EG_IMAGE || join('W:/', 'Games', 'Hanako', '.hanako', 'HanaData', 'apps', 'skin-wardrobe', 'assets', 'exec', 'eg-image.mjs');
+const FFMPEG = process.env.FFMPEG || join('W:/', 'Games', 'ffmpeg', 'bin', 'ffmpeg.exe');
+const THUMB_DIR = join(process.cwd(), '.thumbs');
+function ensureThumbDir() { try { mkdirSync(THUMB_DIR, { recursive: true }); } catch (_) {} }
+function thumbDataUri(source, item) {
+  if (!item || !item.id) return null;
+  ensureThumbDir();
+  const cache = join(THUMB_DIR, source + '_' + item.id + '.jpg');
+  try {
+    if (existsSync(cache)) return 'data:image/jpeg;base64,' + readFileSync(cache).toString('base64');
+  } catch (_) {}
+  try {
+    const r = img(source, item.id, false);
+    if (r && r.ok) {
+      const srcp = join(THUMB_DIR, source + '_' + item.id + '.src');
+      try { writeFileSync(srcp, Buffer.from(r.b64, 'base64')); } catch (_) {}
+      try { execFileSync(FFMPEG, ['-y', '-hide_banner', '-loglevel', 'error', '-i', srcp, '-vf', 'scale=420:-1', '-q:v', '4', cache], { timeout: 30000, windowsHide: true }); } catch (_) {}
+      try { rmSync(srcp, { force: true }); } catch (_) {}
+    }
+    if (existsSync(cache)) return 'data:image/jpeg;base64,' + readFileSync(cache).toString('base64');
+  } catch (_) {}
+  return null;
+}
 
 function parseTail(out) {
   const t = String(out).trim();
@@ -100,7 +122,11 @@ const srv = http.createServer(async (req, res) => {
       const src = u.searchParams.get('source') || 'builtin';
       const args = ['library.items', '--source', src];
       if (u.searchParams.has('folder')) args.push('--folder', u.searchParams.get('folder'));
-      try { return j(res, 200, { ok: true, data: ctl(args) }); } catch (e) { return j(res, 200, { ok: false, error: errMsg(e) }); }
+      try {
+        const data = ctl(args);
+        try { (data.items || []).forEach((it) => { const t = thumbDataUri(src, it); if (t) it.thumb = t; }); } catch (_) {}
+        return j(res, 200, { ok: true, data });
+      } catch (e) { return j(res, 200, { ok: false, error: errMsg(e) }); }
     }
     if (req.method === 'POST' && p === '/apply') {
       try {
