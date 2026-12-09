@@ -1383,6 +1383,7 @@ const EG_SOURCES = [
   { id: 'builtin', label: 'Hana 内置' },
   { id: 'local', label: '本地' },
   { id: 'journal', label: '刊物' },
+  { id: 'com.evergarden.we-bridge:we', label: 'Wallpaper Engine' },
 ];
 const egState = { loaded: false, srcA: 'builtin', srcC: 'builtin', stages: null, itemsA: [], itemsC: [], folders: {}, applyTarget: '' };
 
@@ -1586,31 +1587,32 @@ async function egRotate(source, folder) {
 
 async function makeSkinFromEg(source, item, title, kind) {
   const isVid = kind === 'video';
-  setStatus((isVid ? '正在取视频并转入压缩' : '正在取图') + '「' + (title || item) + '」' + (source === 'builtin' ? '（内置未缓存会临时切屏，随后还原）' : '') + '…');
+  setStatus((isVid ? '正在下载并压缩视频' : '正在取图') + '「' + (title || item) + '」…');
   try {
-    let file;
-    if (isVid) {
-      const vblob = await apiBlob('/eg/video?source=' + encodeURIComponent(source) + '&id=' + encodeURIComponent(item));
-      const vtype = (vblob.type && vblob.type.indexOf('video') >= 0) ? vblob.type : 'video/mp4';
-      const vext = vtype.indexOf('webm') >= 0 ? 'webm' : (vtype.indexOf('quicktime') >= 0 ? 'mov' : 'mp4');
-      file = new File([vblob], (title || item) + '.' + vext, { type: vtype });
-    } else {
-      const blob = await apiBlob('/eg/image?source=' + encodeURIComponent(source) + '&id=' + encodeURIComponent(item));
-      const type = blob.type || 'image/jpeg';
-      const ext = type.indexOf('png') >= 0 ? 'png' : (type.indexOf('webp') >= 0 ? 'webp' : 'jpg');
-      file = new File([blob], (title || item) + '.' + ext, { type });
-    }
     resetComposer();
     cn.group.value = 'evergarden';
     cn.name.value = title || item;
     cn.id.value = 'eg-' + (slugify(item) || Date.now().toString(36).slice(-5));
     cn.id.dataset.touched = '1';
-    openComposer();
-    await loadBackground(file, 'dark');
-    cn.status.textContent = '已从 Evergarden 壁纸「' + (title || item) + '」载入背景，调色后点『生成并入库』（分组 evergarden）';
-    setStatus('已载入 Evergarden 壁纸，正在工作台编辑…');
+    if (isVid) {
+      const r = await api('GET', '/eg/vidskin?source=' + encodeURIComponent(source) + '&id=' + encodeURIComponent(item) + '&title=' + encodeURIComponent(title || ''));
+      if (!r || !r.ok || !r.data) throw new Error((r && r.error) || '视频压缩失败');
+      comp.bg = { data: r.data, mime: 'image/webp', w: r.width || 0, h: r.height || 0, motion: 'animated-image', poster: r.poster || null };
+      openComposer();
+      renderBgPreview(false);
+      cn.status.textContent = '已把视频压缩成动图背景（' + (r.width || '?') + '×' + (r.height || '?') + '，约 ' + Math.round((r.bytes || 0) / 1024) + 'KB），调色后点『生成并入库』';
+    } else {
+      const blob = await apiBlob('/eg/image?source=' + encodeURIComponent(source) + '&id=' + encodeURIComponent(item) + '&title=' + encodeURIComponent(title || ''));
+      const type = blob.type || 'image/jpeg';
+      const ext = type.indexOf('png') >= 0 ? 'png' : (type.indexOf('webp') >= 0 ? 'webp' : 'jpg');
+      const file = new File([blob], (title || item) + '.' + ext, { type });
+      openComposer();
+      await loadBackground(file, 'dark');
+      cn.status.textContent = '已从 Evergarden 壁纸「' + (title || item) + '」载入背景，调色后点『生成并入库』（分组 evergarden）';
+    }
+    setStatus('已载入，正在工作台编辑…');
   } catch (e) {
-    setStatus('取图失败：' + e.message + '（' + (title || item) + '）');
+    setStatus((isVid ? '压缩失败：' : '取图失败：') + e.message + '（' + (title || item) + '）');
   }
 }
 
