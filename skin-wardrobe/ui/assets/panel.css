@@ -484,6 +484,10 @@ body[data-ui="dark"] .icon-btn .ic-moon { display: block; }
 .eg-name { flex: 1; font-size: 13px; color: var(--text, #EDEDED); }
 .eg-thumb { width: 48px; height: 30px; border-radius: 5px; object-fit: cover; flex: 0 0 auto; background: color-mix(in srgb, var(--text, #EDEDED) 8%, transparent); }
 .eg-thumb-ph { display: inline-block; }
+.eg-ai-flow { border: 1px dashed color-mix(in srgb, var(--accent, #B08155) 55%, transparent); background: color-mix(in srgb, var(--accent, #B08155) 8%, transparent); border-radius: 10px; padding: 10px 14px; margin: 8px 0 12px; }
+.eg-ai-title { font-size: 13px; font-weight: 700; color: var(--text, #EDEDED); margin-bottom: 4px; }
+.eg-ai-text { font-size: 12px; line-height: 1.7; color: color-mix(in srgb, var(--text, #EDEDED) 72%, transparent); margin: 0; }
+.eg-ai-eg { color: var(--accent, #B08155); font-weight: 600; }
 .eg-kind { font-size: 11px; color: color-mix(in srgb, var(--text, #EDEDED) 45%, transparent); }
 .eg-mini {
   appearance: none; cursor: pointer; font-size: 12px; padding: 4px 10px; border-radius: 8px;
