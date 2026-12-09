@@ -73,6 +73,7 @@ function servePath(res, p) { if (!p || !existsSync(p)) { j(res, 404, { ok: false
 function resolveVideoPath(source, id, title) {
   if (isWe(source)) { const e = weFind(title); if (e && e.type === 'video' && e.file) return join(e.dir, e.file); return null; }
   if (source === 'local') { const r = videoResolve('local', id); return r.ok ? r.path : null; }
+  if (source === 'journal') { const sd = join(EG_HOME, 'journal', 'items', id); try { const sc = JSON.parse(readFileSync(join(sd, 'scene.json'), 'utf8')); for (const L of (sc.layers || [])) { for (const c of (L.clips || [])) { if (c.src) { const p = join(sd, c.src); if (existsSync(p)) return p; } } } } catch (_) {} return null; }
   return null;
 }
 function convertVideoToWebp(videoPath) {
