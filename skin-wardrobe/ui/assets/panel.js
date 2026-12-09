@@ -1586,7 +1586,7 @@ async function egRotate(source, folder) {
 }
 
 async function makeSkinFromEg(source, item, title, kind) {
-  const isVid = kind === 'video';
+  const isVid = kind === 'video' || (source === 'journal' && kind === 'scene');
   setStatus((isVid ? '正在下载并压缩视频' : '正在取图') + '「' + (title || item) + '」…');
   try {
     resetComposer();
