@@ -1542,7 +1542,9 @@ function renderEgList(which, src, items) {
       const action = which === 'a'
         ? '<button class="eg-mini eg-apply"' + S + '>' + (isCur ? '当前' : '设为桌面') + '</button>'
         : '<button class="eg-mini eg-make"' + S + '>做皮肤</button>';
+      const thumbHtml = it.thumb ? '<img class="eg-thumb" alt="" src="' + it.thumb + '">' : '<span class="eg-thumb eg-thumb-ph"></span>';
       rows.push('<div class="eg-row' + (isCur ? ' is-cur' : '') + '">'
+        + thumbHtml
         + '<span class="eg-name">' + escapeHtml(it.title || it.id) + '</span>'
         + '<span class="eg-kind">' + kindLabel + '</span>'
         + action + '</div>');
