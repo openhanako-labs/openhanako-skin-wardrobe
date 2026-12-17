@@ -608,3 +608,15 @@ body[data-ui="dark"] .icon-btn .ic-moon { display: block; }
 }
 .eg-mini:hover { background: color-mix(in srgb, var(--accent, #B08155) 16%, transparent); }
 .eg-row.is-cur .eg-mini { border-color: transparent; color: color-mix(in srgb, var(--text, #EDEDED) 60%, transparent); cursor: default; }
+
+/* 卡片四颗操作按钮（应用 / 停用 / 编辑 / 删除）在 170px 卡片里不换行不挤爆 */
+.skin-card .actions.is-host { gap: 3px; }
+.skin-card .actions.is-host .btn { flex: 1 1 auto; min-width: 0; padding: 5px 1px; font-size: 10px; letter-spacing: 0; white-space: nowrap; }
+
+/* 状态栏分级：失败/被拒错误红，降级/提示警告黄 */
+#status.is-error,
+.composer .c-status.is-error { color: var(--danger, #E06B6B); font-weight: 600; }
+#status.is-warn,
+.composer .c-status.is-warn { color: #F2C14E; font-weight: 500; }
+body[data-ui="light"] #status.is-warn,
+body[data-ui="light"] .composer .c-status.is-warn { color: #9A6A00; }

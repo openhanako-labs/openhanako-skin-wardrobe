@@ -20,7 +20,7 @@
  */
 import { defineApp } from './sdk/app-contract/server-client.js';
 import { buildThemeInventory } from './assets/lib/inventory.js';
-import { readFileSync, writeFileSync, mkdirSync, readdirSync, existsSync, rmSync, statSync, appendFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, readdirSync, existsSync, rmSync, statSync, appendFileSync, renameSync } from 'node:fs';
 import { execFileSync, execFile } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,6 +33,7 @@ export default defineApp(async (sdk) => {
   const dataDir = sdk.dataDir;
   const skinsDir = join(dataDir, 'skins');
   const pendingPath = join(dataDir, 'pending.json');
+  const hostLinksPath = join(dataDir, 'host-links.json');
 
   mkdirSync(skinsDir, { recursive: true });
 
@@ -41,12 +42,25 @@ export default defineApp(async (sdk) => {
      app/process.spawn 并获用户授权后，才能运行随包内置的 assets/exec/wardrobe-exec.mjs。
      执行器是独立 node 进程，不受 App 的 fs 沙箱约束，负责写 themes/*.css 与三处注册表。 */
   function findExecutor() {
-    return [
+    const candidates = [
       join(APP_ROOT, 'assets', 'exec', 'wardrobe-exec.mjs'),
       process.env.HANA_SKIN_WARDROBE_EXEC,
       join(APP_ROOT, '..', 'patch', 'scripts', 'wardrobe-exec.mjs'),
-    ].filter(Boolean).find((p) => existsSync(p)) || null;
+    ].filter(Boolean);
+    for (const p of candidates) {
+      try {
+        if (existsSync(p)) return p;
+      } catch {
+        // 权限模型下探到不允许读的路径会抛 ERR_ACCESS_DENIED，等价于该候选不存在
+      }
+    }
+    return null;
   }
+
+  const MISSING_EXECUTOR_OUTPUT = '找不到衣橱执行器。请把 patch/scripts/wardrobe-exec.mjs、patch/scripts/registry-ops.mjs '
+    + '以及模板 patch/src/material-universal/bold.css → assets/exec/templates/material-bold.css、'
+    + 'patch/src/background-luna/dark.css → assets/exec/templates/background-dark.css 放进 assets/exec/，'
+    + '或改用 scripts/pack-app.mjs 生成的打包产物安装。';
 
   async function resolveNode() {
     if (process.env.HANA_SKIN_WARDROBE_NODE) return process.env.HANA_SKIN_WARDROBE_NODE;
@@ -60,29 +74,31 @@ export default defineApp(async (sdk) => {
   }
 
   async function runExecutor() {
-    const script = findExecutor();
-    if (!script) {
-      return { ok: false, output: '找不到衣橱执行器：assets/exec/wardrobe-exec.mjs 或 ../patch/scripts/wardrobe-exec.mjs 都不在。' };
-    }
-    // App 进程（及其子进程）继承 --permission；子进程必须自己再声明需要的 fs 范围。
-    // 没开启权限模型时不能传 --allow-fs-*（会报 ERR_MISSING_OPTION）。
-    const perm = process.permission
-      ? ['--allow-fs-read=*', '--allow-fs-write=*', '--allow-child-process']
-      : [];
-    // 宿主 home：从宿主注入的 dataDir（<HanaData>/app-data/skin-wardrobe）反推，
-    // 比依赖环境变量/宿主是否迁移更可靠（2026-12-08 迁移后 home 在 HANA_HOME 下）。
-    const hanaHome = join(dataDir, '..', '..');
-    const node = await resolveNode();
     try {
-      const out = execFileSync(node, [...perm, script, '--hana-home', hanaHome, '--apply'], {
-        encoding: 'utf8',
-        maxBuffer: 32 * 1024 * 1024,
-        windowsHide: true,
-      });
-      return { ok: true, output: out };
+      const script = findExecutor();
+      if (!script) return { ok: false, output: MISSING_EXECUTOR_OUTPUT };
+      // App 进程（及其子进程）继承 --permission；子进程必须自己再声明需要的 fs 范围。
+      // 没开启权限模型时不能传 --allow-fs-*（会报 ERR_MISSING_OPTION）。
+      const perm = process.permission
+        ? ['--allow-fs-read=*', '--allow-fs-write=*', '--allow-child-process']
+        : [];
+      // 宿主 home：从宿主注入的 dataDir（<HanaData>/app-data/skin-wardrobe）反推，
+      // 比依赖环境变量/宿主是否迁移更可靠（2026-12-08 迁移后 home 在 HANA_HOME 下）。
+      const hanaHome = join(dataDir, '..', '..');
+      const node = await resolveNode();
+      try {
+        const out = execFileSync(node, [...perm, script, '--hana-home', hanaHome, '--apply'], {
+          encoding: 'utf8',
+          maxBuffer: 32 * 1024 * 1024,
+          windowsHide: true,
+        });
+        return { ok: true, output: out };
+      } catch (e) {
+        const out = [e.stdout, e.stderr, e.message].filter(Boolean).join('\n').trim();
+        return { ok: false, output: out || '执行器退出异常' };
+      }
     } catch (e) {
-      const out = [e.stdout, e.stderr, e.message].filter(Boolean).join('\n').trim();
-      return { ok: false, output: out || '执行器退出异常' };
+      return { ok: false, output: '执行待办异常：' + ((e && e.message) || e) };
     }
   }
 
@@ -93,25 +109,30 @@ export default defineApp(async (sdk) => {
   let reportCache = { at: 0, value: null };
   async function runReport() {
     if (Date.now() - reportCache.at < 5000) return reportCache.value;
-    const script = findExecutor();
-    if (!script) return null;
-    const perm = process.permission
-      ? ['--allow-fs-read=*', '--allow-fs-write=*', '--allow-child-process']
-      : [];
-    const hanaHome = join(dataDir, '..', '..');
-    const node = await resolveNode();
     try {
-      const out = execFileSync(node, [...perm, script, '--hana-home', hanaHome, 'report'], {
-        encoding: 'utf8',
-        maxBuffer: 8 * 1024 * 1024,
-        windowsHide: true,
-      });
-      const line = out.trim().split('\n').filter(Boolean).pop() || '';
-      const parsed = JSON.parse(line);
-      reportCache = { at: Date.now(), value: parsed };
-      return parsed;
+      const script = findExecutor();
+      if (!script) return null;
+      const perm = process.permission
+        ? ['--allow-fs-read=*', '--allow-fs-write=*', '--allow-child-process']
+        : [];
+      const hanaHome = join(dataDir, '..', '..');
+      const node = await resolveNode();
+      try {
+        const out = execFileSync(node, [...perm, script, '--hana-home', hanaHome, 'report'], {
+          encoding: 'utf8',
+          maxBuffer: 8 * 1024 * 1024,
+          windowsHide: true,
+        });
+        const line = out.trim().split('\n').filter(Boolean).pop() || '';
+        const parsed = JSON.parse(line);
+        reportCache = { at: Date.now(), value: parsed };
+        return parsed;
+      } catch (e) {
+        sdk.logger.warn('report 失败：' + ((e && e.message) || e));
+        return null;
+      }
     } catch (e) {
-      sdk.logger.warn('report 失败：' + ((e && e.message) || e));
+      sdk.logger.warn('report 异常：' + ((e && e.message) || e));
       return null;
     }
   }
@@ -120,23 +141,27 @@ export default defineApp(async (sdk) => {
      与 runExecutor 同一条 spawn 链（权限旗子一致），但不走待办队列、
      不碰注册表，只改宿主偏好里的 appearance.theme。 */
   async function runApplyTheme(themeId) {
-    const script = findExecutor();
-    if (!script) return { ok: false, output: '找不到衣橱执行器。' };
-    const perm = process.permission
-      ? ['--allow-fs-read=*', '--allow-fs-write=*', '--allow-child-process']
-      : [];
-    const hanaHome = join(dataDir, '..', '..');
-    const node = await resolveNode();
     try {
-      const out = execFileSync(node, [...perm, script, '--hana-home', hanaHome, 'apply', '--theme', themeId], {
-        encoding: 'utf8',
-        maxBuffer: 32 * 1024 * 1024,
-        windowsHide: true,
-      });
-      return { ok: true, output: out };
+      const script = findExecutor();
+      if (!script) return { ok: false, output: MISSING_EXECUTOR_OUTPUT };
+      const perm = process.permission
+        ? ['--allow-fs-read=*', '--allow-fs-write=*', '--allow-child-process']
+        : [];
+      const hanaHome = join(dataDir, '..', '..');
+      const node = await resolveNode();
+      try {
+        const out = execFileSync(node, [...perm, script, '--hana-home', hanaHome, 'apply', '--theme', themeId], {
+          encoding: 'utf8',
+          maxBuffer: 32 * 1024 * 1024,
+          windowsHide: true,
+        });
+        return { ok: true, output: out };
+      } catch (e) {
+        const out = [e.stdout, e.stderr, e.message].filter(Boolean).join('\n').trim();
+        return { ok: false, output: out || '应用退出异常' };
+      }
     } catch (e) {
-      const out = [e.stdout, e.stderr, e.message].filter(Boolean).join('\n').trim();
-      return { ok: false, output: out || '应用退出异常' };
+      return { ok: false, output: '应用主题异常：' + ((e && e.message) || e) };
     }
   }
 
@@ -164,6 +189,28 @@ export default defineApp(async (sdk) => {
     try { return JSON.parse(readFileSync(pendingPath, 'utf8')); } catch { return []; }
   };
   const writePending = (list) => writeFileSync(pendingPath, JSON.stringify(list, null, 2), 'utf8');
+
+  /* ── 包 ↔ 宿主用户自定义主题 id 的映射表 ── */
+  const HOST_LINK_PACK_ID = /^[A-Za-z0-9_.-]+$/;
+  const isValidPackId = (packId) => typeof packId === 'string' && packId.length > 0
+    && packId !== '.' && packId !== '..' && HOST_LINK_PACK_ID.test(packId);
+  const readHostLinks = () => {
+    try {
+      const v = JSON.parse(readFileSync(hostLinksPath, 'utf8'));
+      return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+    } catch { return {}; }
+  };
+  const writeHostLinks = (table) => {
+    const tmp = hostLinksPath + '.tmp';
+    try {
+      writeFileSync(tmp, JSON.stringify(table, null, 2), 'utf8');
+      renameSync(tmp, hostLinksPath);
+      return { ok: true };
+    } catch (e) {
+      try { rmSync(tmp, { force: true }); } catch { /* 清不掉算了 */ }
+      return { ok: false, error: (e && e.message) ? e.message : String(e) };
+    }
+  };
 
   /* ── 宿主注册表真值 ──
      「装没装」必须问宿主，不能问待办账本：账本只记「请求过」，
@@ -315,6 +362,46 @@ export default defineApp(async (sdk) => {
       return c.json({ ok: true, packId: id });
     });
 
+    // 包 ↔ 宿主用户自定义主题 id 映射（host-links.json）
+    app.get('/host-links', (c) => c.json({ ok: true, links: readHostLinks() }));
+
+    app.post('/host-links', async (c) => {
+      const body = await c.req.json().catch(() => null);
+      const packId = body && typeof body.packId === 'string' ? body.packId.trim() : '';
+      if (!isValidPackId(packId)) {
+        return c.json({ ok: false, error: 'packId 非法（只允许字母数字 _ . -）' }, 400);
+      }
+      const table = readHostLinks();
+      if (body.links === null || body.links === undefined) {
+        delete table[packId];
+      } else {
+        if (typeof body.links !== 'object' || Array.isArray(body.links)) {
+          return c.json({ ok: false, error: 'links 必须是对象或 null' }, 400);
+        }
+        const clean = {};
+        for (const [key, val] of Object.entries(body.links)) {
+          if (!val || typeof val !== 'object' || typeof val.id !== 'string' || !val.id.trim()) continue;
+          clean[key] = { id: val.id.trim(), name: typeof val.name === 'string' ? val.name : '' };
+        }
+        table[packId] = clean;
+      }
+      const w = writeHostLinks(table);
+      if (!w.ok) return c.json({ ok: false, error: '写入 host-links 失败：' + w.error }, 500);
+      return c.json({ ok: true, packId, links: table[packId] || null });
+    });
+
+    app.delete('/host-links/:packId', (c) => {
+      const packId = c.req.param('packId');
+      if (!isValidPackId(packId)) {
+        return c.json({ ok: false, error: 'packId 非法（只允许字母数字 _ . -）' }, 400);
+      }
+      const table = readHostLinks();
+      delete table[packId];
+      const w = writeHostLinks(table);
+      if (!w.ok) return c.json({ ok: false, error: '写入 host-links 失败：' + w.error }, 500);
+      return c.json({ ok: true, packId });
+    });
+
     app.get('/pending', (c) => c.json({ ok: true, pending: readPending() }));
 
     app.post('/pending', async (c) => {
@@ -343,8 +430,13 @@ export default defineApp(async (sdk) => {
 
     // 执行待办：读队列 -> 跑内置执行器 -> 标记完成（执行器自己写 pending.json）
     app.post('/execute', async (c) => {
-      const r = await runExecutor();
-      return c.json({ ok: r.ok, output: r.output });
+      try {
+        const r = await runExecutor();
+        if (!r || typeof r !== 'object') return c.json({ ok: false, output: '执行器未返回结果' });
+        return c.json({ ok: !!r.ok, output: String(r.output || '') });
+      } catch (e) {
+        return c.json({ ok: false, output: '执行待办异常：' + ((e && e.message) || e) });
+      }
     });
 
     app.get('/state', (c) => {

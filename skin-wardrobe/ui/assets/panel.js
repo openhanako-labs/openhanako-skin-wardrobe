@@ -1,6 +1,7 @@
 import { hana } from './sdk.js';
 import { enhanceSelects, enhanceRanges, enhanceColors, closeAllPickers } from './controls.mjs';
 import { installTitleTips } from './hover-tip.mjs';
+import { packToCustomThemes } from './pack-to-host-theme.mjs';
 import {
   BASE_COLORS, PRESETS, hex2rgb, toHex, shade, luminance, deriveColors,
   SCHEMA_V3, IMG_MAX_BYTES, PACK_MAX_BYTES, ANIMATED_EXT, VIDEO_EXT,
@@ -21,6 +22,8 @@ import {
 
 const API = '/api/apps/skin-wardrobe/routes';
 const BUILD = 'lib-23';
+const hostThemes = hana.themes && hana.themes.custom && typeof hana.themes.custom.list === 'function'
+  ? hana.themes.custom : null;
 
 /** 纯衣架（品牌符号）：横杆铜色固定，线条取当前文字色 */
 function hangerSVG(size, strokeColor, barColor) {
@@ -124,6 +127,13 @@ const state = {
   tab: 'skins',
   /** 待提交的待办：packId -> op，避免连点产生一堆重复 */
   inflight: new Set(),
+  /** 宿主用户自定义主题：id -> summary */
+  hostThemes: new Map(),
+  /** 包 ↔ 宿主自定义主题 id 映射：packId -> { key: { id, name } } */
+  hostLinks: {},
+  /** 宿主主题变量 schema 缓存（getSchema()） */
+  hostSchema: null,
+  hostThemeSnapshotKey: '',
 };
 
 /* ── HTTP ──
@@ -142,13 +152,13 @@ async function api(method, path, body) {
     });
   } catch (e) {
     // 诊断：把 surface 凭证的有无直接摊在状态栏上
-    setStatus(`fetch 抛错：${e.message} · session=${hasSess ? '有' : '无'} · path=${location.pathname}`);
+    setStatus(`fetch 抛错：${e.message} · session=${hasSess ? '有' : '无'} · path=${location.pathname}`, 'error');
     throw e;
   }
   if (!res.ok) {
     let detail = '';
     try { detail = (await res.text()).slice(0, 90); } catch (_) { /* 无正文 */ }
-    setStatus(`HTTP ${res.status} ${detail} · session=${hasSess ? '有' : '无'} · ${method} ${path}`);
+    setStatus(`HTTP ${res.status} ${detail} · session=${hasSess ? '有' : '无'} · ${method} ${path}`, 'error');
     throw new Error('HTTP ' + res.status + (detail ? ' · ' + detail : ''));
   }
   let json = null;
@@ -170,8 +180,16 @@ function displayName(s) {
   return (s.names && (s.names.zh || s.names.en)) || s.packId;
 }
 
-function setStatus(text) {
+function setStatus(text, kind) {
   el.status.textContent = text;
+  el.status.classList.toggle('is-error', kind === 'error');
+  el.status.classList.toggle('is-warn', kind === 'warn');
+}
+function setComposerStatus(text, kind) {
+  if (!cn || !cn.status) return;
+  cn.status.textContent = text;
+  cn.status.classList.toggle('is-error', kind === 'error');
+  cn.status.classList.toggle('is-warn', kind === 'warn');
 }
 
 /* ── 渲染 ── */
@@ -216,8 +234,119 @@ function layerDots(s) {
   ).join(' &nbsp;');
 }
 
-/* ── 卡片状态：优先问宿主注册表（真相），查不到才退回待办账本（猜测）── */
+/* ── 宿主用户自定义主题（hana.themes.custom）辅助 ── */
+const HOST_ERR_TEXT = {
+  INVALID: '宿主拒绝该主题定义（变量或格式不合法）',
+  INVALID_ID: '主题 id 不合法',
+  NOT_FOUND: '宿主里找不到这个用户主题',
+  CONFLICT: '主题版本冲突（可能已被别处修改）',
+  IN_USE: '该主题正在使用中',
+  STORAGE_ERROR: '宿主主题存储失败',
+  PREVIEW_BUSY: '主题预览正忙',
+  PREVIEW_UNAVAILABLE: '宿主不支持主题预览',
+};
+function hostErrorShort(e) {
+  const code = e && typeof e.code === 'string' ? e.code : '';
+  return code.replace(/^CUSTOM_THEME_/, '');
+}
+function isHostError(e, short) {
+  return hostErrorShort(e) === short;
+}
+function hostThemeError(e) {
+  const short = hostErrorShort(e);
+  const msg = e && e.message ? String(e.message) : String(e == null ? '' : e);
+  if (!short) return msg || '未知错误';
+  const cn = HOST_ERR_TEXT[short];
+  return short + (cn ? '（' + cn + '）' : '') + (msg ? '：' + msg : '');
+}
+function getHostThemeSnapshot() {
+  try {
+    return (hana.theme && typeof hana.theme.getSnapshot === 'function' && hana.theme.getSnapshot()) || {};
+  } catch { return {}; }
+}
+function hostLinkEntries(packId) {
+  const rec = state.hostLinks && state.hostLinks[packId];
+  if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return [];
+  const out = [];
+  for (const key of Object.keys(rec)) {
+    const v = rec[key];
+    if (v && typeof v === 'object' && typeof v.id === 'string' && v.id) {
+      out.push({ key, id: v.id, name: typeof v.name === 'string' ? v.name : '' });
+    }
+  }
+  return out;
+}
+function aliveHostLinks(packId) {
+  return hostLinkEntries(packId).filter((entry) => state.hostThemes.has(entry.id));
+}
+function desiredHostEntry(entries) {
+  if (!entries.length) return null;
+  const byKey = {};
+  for (const e of entries) byKey[e.key] = e;
+  if (byKey.dark || byKey.light) {
+    const snap = getHostThemeSnapshot();
+    const appearance = snap.appearance === 'light' ? 'light' : 'dark';
+    return byKey[appearance] || byKey.dark || byKey.light || entries[0];
+  }
+  return entries[0];
+}
+async function fetchPack(packId) {
+  const r = await api('GET', `/skins/${encodeURIComponent(packId)}`);
+  if (!r || !r.ok || !r.pack) throw new Error((r && r.error) || '读取皮肤包失败');
+  return r.pack;
+}
+async function getHostSchema() {
+  if (state.hostSchema) return state.hostSchema;
+  if (!hostThemes || typeof hostThemes.getSchema !== 'function') return null;
+  try {
+    const schema = await hostThemes.getSchema();
+    if (schema && Array.isArray(schema.variables) && schema.variables.length) {
+      state.hostSchema = schema;
+      return schema;
+    }
+  } catch { /* 由调用方提示 */ }
+  return null;
+}
+async function saveHostLinks(packId, links) {
+  if (links == null) {
+    await api('DELETE', `/host-links/${encodeURIComponent(packId)}`);
+    const next = { ...state.hostLinks };
+    delete next[packId];
+    state.hostLinks = next;
+  } else {
+    await api('POST', '/host-links', { packId, links });
+    state.hostLinks = { ...state.hostLinks, [packId]: links };
+  }
+}
+async function refreshHostThemes() {
+  if (!hostThemes) { render(); return; }
+  try {
+    const list = await hostThemes.list();
+    state.hostThemes = new Map((Array.isArray(list) ? list : [])
+      .filter((t) => t && typeof t.id === 'string' && t.id)
+      .map((t) => [t.id, t]));
+  } catch (e) {
+    setStatus('刷新宿主用户主题列表失败：' + hostThemeError(e), 'error');
+  }
+  try {
+    const linksRes = await api('GET', '/host-links');
+    if (linksRes && linksRes.ok && linksRes.links && typeof linksRes.links === 'object' && !Array.isArray(linksRes.links)) {
+      state.hostLinks = linksRes.links;
+    }
+  } catch { /* 保留旧表 */ }
+  render();
+}
+
+/* ── 卡片状态：新通道（host-links）优先，其次宿主注册表真值，最后退回待办账本 ── */
 function skinState(s) {
+  const alive = aliveHostLinks(s.packId);
+  if (alive.length) {
+    const snap = getHostThemeSnapshot();
+    const desired = desiredHostEntry(alive);
+    const current = typeof snap.theme === 'string' ? snap.theme : '';
+    const applied = !!(desired && current && desired.id === current);
+    return { kind: 'host', entries: alive, desired, applied, currentTheme: current };
+  }
   // 宿主说装着就是装着（regardless 有没有过期的 disable 待办），
   // 说没装就是没装 —— 只有宿主不可读（hostInstalled == null）时才用账本猜。
   if (s.hostInstalled === true) return { kind: 'on', label: '停用' };
@@ -301,14 +430,38 @@ function card(s) {
   actions.className = 'actions';
 
   const st = skinState(s);
-  const opBtn = document.createElement('button');
-  opBtn.className = 'btn ' + (st.kind === 'on' ? 'btn-quiet' : 'btn-primary');
-  opBtn.textContent = st.label;
-  // 宿主真值优先：只要不是从账本猜出来的 pending，都可点。
-  opBtn.disabled = (st.kind === 'pending' && s.hostInstalled == null) || state.inflight.has(s.packId);
-  opBtn.setAttribute('data-tip', st.kind === 'on' ? '从宿主移除这个主题' : '提交启用请求，等 agent 执行');
-  opBtn.addEventListener('click', () => requestOp(s, st.kind === 'on' ? 'disable' : 'enable', opBtn));
-  actions.appendChild(opBtn);
+  if (st.kind === 'host') {
+    actions.classList.add('is-host');
+    const applyBtn = document.createElement('button');
+    applyBtn.className = 'btn ' + (st.applied ? 'btn-quiet' : 'btn-primary');
+    applyBtn.textContent = st.applied ? '已应用' : '应用';
+    applyBtn.disabled = st.applied || !st.desired || state.inflight.has(s.packId);
+    applyBtn.setAttribute('data-tip', st.applied ? '当前宿主正在使用这个主题' : '请求宿主切换到该皮肤的用户主题');
+    applyBtn.addEventListener('click', () => applyHostLinked(s, st.desired, applyBtn));
+    actions.appendChild(applyBtn);
+
+    const stopBtn = document.createElement('button');
+    stopBtn.className = 'btn btn-quiet';
+    stopBtn.textContent = '停用';
+    stopBtn.disabled = state.inflight.has(s.packId);
+    stopBtn.setAttribute('data-tip', '停用并从宿主移除该皮肤的用户主题');
+    stopBtn.addEventListener('click', () => disableHostLinked(s, stopBtn));
+    actions.appendChild(stopBtn);
+  } else {
+    const opBtn = document.createElement('button');
+    opBtn.className = 'btn ' + (st.kind === 'on' ? 'btn-quiet' : 'btn-primary');
+    opBtn.textContent = st.label;
+    // 宿主真值优先：只要不是从账本猜出来的 pending，都可点。
+    opBtn.disabled = (st.kind === 'pending' && s.hostInstalled == null) || state.inflight.has(s.packId);
+    opBtn.setAttribute('data-tip', st.kind === 'on'
+      ? '从宿主移除这个主题'
+      : (st.kind === 'pending' ? '已提交待办，等 agent 执行' : '启用：纯配色会用宿主用户主题，含背景图则走旧通道'));
+    opBtn.addEventListener('click', () => {
+      if (st.kind === 'on') requestOp(s, 'disable', opBtn);
+      else enablePack(s, opBtn);
+    });
+    actions.appendChild(opBtn);
+  }
 
   const editBtn = document.createElement('button');
   editBtn.className = 'btn btn-quiet';
@@ -400,7 +553,7 @@ async function toggleFavorite(s, btn) {
     s.favorite = next;
     render();
   } catch (e) {
-    setStatus('收藏失败：' + e.message);
+    setStatus('收藏失败：' + e.message, 'error');
     btn.disabled = false;
   }
 }
@@ -414,11 +567,12 @@ async function requestOp(s, op, btn) {
     await api('POST', '/pending', { op, packId: s.packId, themeId });
     state.pending = (await api('GET', '/pending')).pending || [];
     render();
-    await applyPending(null);
+    return await applyPending(null);
   } catch (e) {
-    setStatus('提交失败：' + e.message);
+    setStatus('提交失败：' + e.message, 'error');
     btn.disabled = false;
     btn.textContent = op === 'enable' ? '启用' : '停用';
+    return null;
   } finally {
     state.inflight.delete(s.packId);
   }
@@ -434,25 +588,291 @@ async function applyPending(btn) {
     if (r && r.ok) {
       setStatus('已应用 · 重启 Hana 后生效');
     } else {
-      setStatus('执行未完成：' + String((r && r.output) || '').slice(0, 240));
+      setStatus('执行未完成：' + String((r && r.output) || '').slice(0, 240), 'error');
     }
     render();
     return r;
   } catch (e) {
-    setStatus('执行失败：' + e.message);
+    setStatus('执行失败：' + e.message, 'error');
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = '执行待办'; }
   }
 }
 
-async function removeSkin(s) {
+/* ── 启用 / 应用 / 停用：优先宿主用户自定义主题，不可映射才落旧待办 ── */
+async function createAndApplyHostThemes(s, mapped) {
+  const prevLinksRaw = state.hostLinks[s.packId];
+  const prevLinks = prevLinksRaw ? JSON.parse(JSON.stringify(prevLinksRaw)) : null;
+  const created = [];
+  let linksSaved = false;
   try {
-    await api('DELETE', `/skins/${encodeURIComponent(s.packId)}`);
-    state.skins = state.skins.filter((x) => x.packId !== s.packId);
-    setStatus(`已从衣橱移除 ${displayName(s)}（宿主里的主题不受影响）`);
-    render();
+    for (const t of mapped.themes) {
+      const rec = await hostThemes.create({
+        formatVersion: 1,
+        name: t.name,
+        appearance: t.appearance,
+        variables: t.variables,
+      });
+      if (!rec || !rec.id) throw new Error('宿主创建主题未返回 id');
+      created.push({ key: t.key, id: rec.id, name: rec.name || t.name, revision: rec.revision });
+    }
+    const links = {};
+    for (const c of created) links[c.key] = { id: c.id, name: c.name };
+    await saveHostLinks(s.packId, links);
+    linksSaved = true;
+    const snap = getHostThemeSnapshot();
+    const appearance = snap.appearance === 'light' ? 'light' : 'dark';
+    const target = mapped.themes.length > 1
+      ? (created.find((c) => c.key === appearance) || created.find((c) => c.key === 'dark') || created[0])
+      : created[0];
+    await hostThemes.apply(target.id);
+    await refreshHostThemes();
+    setStatus(`已在宿主建好用户主题并应用（主题名：${target.name}）· 已请求宿主切换主题`);
   } catch (e) {
-    setStatus('删除失败：' + e.message);
+    // 回滚：host-links 先回到旧值，再把本次建好的主题逐条删掉
+    if (linksSaved) {
+      try {
+        if (prevLinks) await api('POST', '/host-links', { packId: s.packId, links: prevLinks });
+        else await api('DELETE', `/host-links/${encodeURIComponent(s.packId)}`);
+      } catch (_) { /* 回滚请求失败不影响后续报错 */ }
+      const next = { ...state.hostLinks };
+      if (prevLinks) next[s.packId] = prevLinks;
+      else delete next[s.packId];
+      state.hostLinks = next;
+    }
+    const rollbackErrs = [];
+    for (const c of created.slice().reverse()) {
+      try {
+        await hostThemes.remove(c.id, { expectedRevision: c.revision });
+      } catch (re) {
+        try {
+          const latest = await hostThemes.get(c.id);
+          if (latest && typeof latest.revision === 'number') {
+            await hostThemes.remove(c.id, { expectedRevision: latest.revision });
+          }
+        } catch (re2) {
+          if (!isHostError(re2, 'NOT_FOUND')) rollbackErrs.push(hostThemeError(re2));
+        }
+      }
+    }
+    const statusText = '启用失败：' + hostThemeError(e)
+      + (rollbackErrs.length ? '（回滚未完成：' + rollbackErrs.join('；') + '）' : '');
+    const err = new Error(statusText);
+    err._statusText = statusText;
+    throw err;
+  }
+}
+
+async function enablePack(s, btn) {
+  if (!hostThemes) {
+    setStatus('当前宿主不支持用户自定义主题，仍走旧通道', 'warn');
+    await requestOp(s, 'enable', btn);
+    return;
+  }
+  if (state.inflight.has(s.packId)) return;
+  state.inflight.add(s.packId);
+  const prevLabel = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '准备中…';
+  try {
+    const pack = await fetchPack(s.packId);
+    const schema = await getHostSchema();
+    if (!schema) {
+      setStatus('未取到宿主主题 schema，改用内置变量表校验…', 'warn');
+    }
+    const mapped = packToCustomThemes(pack, schema || undefined);
+    if (!mapped.ok) {
+      // 不可映射：入旧待办队列（沿用原来的执行待办提示），并说明原因
+      state.inflight.delete(s.packId);
+      btn.disabled = false;
+      btn.textContent = prevLabel;
+      const r = await requestOp(s, 'enable', btn);
+      if (r && r.ok) {
+        setStatus(`该皮肤需用旧通道：${mapped.reason} · 已写入待办并执行（重启 Hana 后生效）`, 'warn');
+      } else {
+        const prev = el.status.textContent;
+        setStatus((prev ? prev + ' · ' : '') + `该皮肤需用旧通道（${mapped.reason}）`, 'error');
+      }
+      return;
+    }
+    try {
+      await createAndApplyHostThemes(s, mapped);
+    } catch (e) {
+      setStatus(e && e._statusText ? e._statusText : '启用失败：' + hostThemeError(e), 'error');
+      btn.disabled = false;
+      btn.textContent = prevLabel;
+      await refreshHostThemes();
+    }
+  } catch (e) {
+    setStatus('启用失败：' + hostThemeError(e), 'error');
+    btn.disabled = false;
+    btn.textContent = prevLabel;
+  } finally {
+    state.inflight.delete(s.packId);
+    render();
+  }
+}
+
+async function applyHostLinked(s, entry, btn) {
+  if (!hostThemes || !entry) return;
+  if (state.inflight.has(s.packId)) return;
+  state.inflight.add(s.packId);
+  btn.disabled = true;
+  try {
+    await hostThemes.apply(entry.id);
+    await refreshHostThemes();
+    setStatus(`已请求宿主切换主题：${entry.name || entry.id}`);
+  } catch (e) {
+    setStatus('应用失败：' + hostThemeError(e), 'error');
+    btn.disabled = false;
+  } finally {
+    state.inflight.delete(s.packId);
+  }
+}
+
+async function disableHostLinked(s, btn) {
+  if (!hostThemes) return;
+  if (state.inflight.has(s.packId)) return;
+  const entries = hostLinkEntries(s.packId);
+  if (!entries.length) return;
+  state.inflight.add(s.packId);
+  btn.disabled = true;
+  try {
+    for (const entry of entries) {
+      let rec = null;
+      try { rec = await hostThemes.get(entry.id); }
+      catch (e) {
+        if (isHostError(e, 'NOT_FOUND')) continue;
+        throw e;
+      }
+      if (!rec) continue;
+      try {
+        await hostThemes.remove(entry.id, { expectedRevision: rec.revision });
+      } catch (e) {
+        if (isHostError(e, 'NOT_FOUND')) continue;
+        throw e;
+      }
+    }
+    await saveHostLinks(s.packId, null);
+    await refreshHostThemes();
+    setStatus(`已停用并从宿主移除用户主题：${displayName(s)}`);
+  } catch (e) {
+    if (isHostError(e, 'IN_USE')) {
+      setStatus('停用失败：' + hostThemeError(e) + ' · 请先在宿主切换到别的主题再停用', 'error');
+    } else {
+      setStatus('停用失败：' + hostThemeError(e), 'error');
+    }
+    btn.disabled = false;
+    await refreshHostThemes();
+  } finally {
+    state.inflight.delete(s.packId);
+  }
+}
+
+/** 编辑保存后同步更新宿主用户主题；返回 { kind:'none'|'updated'|'unmappable'|'error', ... } */
+async function syncHostThemesForPack(packId, pack, prevEntries) {
+  if (!prevEntries.length) return { kind: 'none' };
+  if (!hostThemes) return { kind: 'error', message: '当前宿主不支持用户自定义主题' };
+  const schema = await getHostSchema();
+  const mapped = packToCustomThemes(pack, schema || undefined);
+  if (!mapped.ok) return { kind: 'unmappable', reason: mapped.reason };
+
+  const nextLinks = { ...(state.hostLinks[packId] || {}) };
+  const byKey = {};
+  for (const e of prevEntries) byKey[e.key] = e;
+  const names = [];
+  for (const t of mapped.themes) {
+    const prev = byKey[t.key] || null;
+    let rec = null;
+    let id = prev ? prev.id : null;
+    if (prev) {
+      try { rec = await hostThemes.get(prev.id); }
+      catch (e) {
+        if (isHostError(e, 'NOT_FOUND')) { rec = null; id = null; }
+        else throw e;
+      }
+      if (rec) {
+        try {
+          const updated = await hostThemes.update(rec.id, {
+            expectedRevision: rec.revision,
+            patch: { name: t.name, appearance: t.appearance, variables: t.variables },
+          });
+          if (updated) rec = updated;
+        } catch (e) {
+          if (isHostError(e, 'NOT_FOUND')) { rec = null; id = null; }
+          else throw e;
+        }
+      }
+    }
+    if (!rec) {
+      const created = await hostThemes.create({
+        formatVersion: 1,
+        name: t.name,
+        appearance: t.appearance,
+        variables: t.variables,
+      });
+      if (!created || !created.id) throw new Error('宿主创建主题未返回 id');
+      rec = created;
+      id = rec.id;
+    }
+    nextLinks[t.key] = { id, name: rec.name || t.name };
+    names.push(rec.name || t.name);
+  }
+  await api('POST', '/host-links', { packId, links: nextLinks });
+  state.hostLinks = { ...state.hostLinks, [packId]: nextLinks };
+  return { kind: 'updated', names };
+}
+
+async function removeSkin(s) {
+  setStatus('删除中…');
+  try {
+    const entries = hostLinkEntries(s.packId);
+    const hadLinks = Object.prototype.hasOwnProperty.call(state.hostLinks, s.packId);
+    if (hostThemes && entries.length) {
+      for (const entry of entries) {
+        let rec = null;
+        try { rec = await hostThemes.get(entry.id); }
+        catch (e) {
+          if (isHostError(e, 'NOT_FOUND')) continue;
+          throw e;
+        }
+        if (!rec) continue;
+        try {
+          await hostThemes.remove(entry.id, { expectedRevision: rec.revision });
+        } catch (e) {
+          if (isHostError(e, 'NOT_FOUND')) continue;
+          throw e;
+        }
+      }
+    }
+    await api('DELETE', `/skins/${encodeURIComponent(s.packId)}`);
+    let linkCleanErr = null;
+    if (hadLinks || entries.length) {
+      try {
+        await api('DELETE', `/host-links/${encodeURIComponent(s.packId)}`);
+        const next = { ...state.hostLinks };
+        delete next[s.packId];
+        state.hostLinks = next;
+      } catch (e) {
+        linkCleanErr = e;
+      }
+    }
+    state.skins = state.skins.filter((x) => x.packId !== s.packId);
+    if (entries.length && hostThemes) await refreshHostThemes();
+    else render();
+    if (linkCleanErr) {
+      setStatus(`已从衣橱移除 ${displayName(s)}，但清理 host-links 失败：${linkCleanErr.message}`, 'error');
+    } else {
+      setStatus(entries.length
+        ? `已从衣橱移除 ${displayName(s)}，并停用/移除宿主用户主题`
+        : `已从衣橱移除 ${displayName(s)}（宿主里的主题不受影响）`);
+    }
+  } catch (e) {
+    if (isHostError(e, 'IN_USE')) {
+      setStatus('删除已中止：' + hostThemeError(e) + ' · 请先在宿主切换到别的主题再删除', 'error');
+    } else {
+      setStatus('删除失败：' + hostThemeError(e), 'error');
+    }
   }
 }
 
@@ -470,14 +890,14 @@ async function importFile(file) {
     const json = JSON.parse(text);
     const { errs, warns } = validatePack(json);
     if (errs.length) {
-      setStatus(`${file.name} 校验失败：` + errs.join('；'));
+      setStatus(`${file.name} 校验失败：` + errs.join('；'), 'error');
       return;
     }
     const r = await api('POST', '/skins', { pack: json });
-    setStatus(`${file.name} 已入库${warns.length ? '（' + warns.join('；') + '）' : ''} · 共 ${r.total} 个`);
+    setStatus(`${file.name} 已入库${warns.length ? '（' + warns.join('；') + '）' : ''} · 共 ${r.total} 个`, warns.length ? 'warn' : undefined);
     await loadLibrary();
   } catch (e) {
-    setStatus(`导入 ${file.name} 失败：` + e.message);
+    setStatus(`导入 ${file.name} 失败：` + e.message, 'error');
   }
 }
 
@@ -523,26 +943,71 @@ document.addEventListener('drop', async (e) => {
   dragDepth = 0;
   document.body.classList.remove('is-dragover');
   for (const f of e.dataTransfer.files) {
-    if (!/\.json$/i.test(f.name)) { setStatus('只收 .json 皮肤包，收到：' + f.name); continue; }
+    if (!/\.json$/i.test(f.name)) { setStatus('只收 .json 皮肤包，收到：' + f.name, 'warn'); continue; }
     await importFile(f);
   }
 });
 
 /* ── 启动 ── */
 async function loadLibrary() {
-  const [skinsRes, pendingRes] = await Promise.all([
+  const hostListReq = hostThemes
+    ? hostThemes.list().then((list) => (Array.isArray(list) ? list : [])).catch(() => null)
+    : Promise.resolve(null);
+  const schemaReq = hostThemes && !state.hostSchema
+    ? hostThemes.getSchema().then((s) => {
+        if (s && Array.isArray(s.variables) && s.variables.length) {
+          state.hostSchema = s;
+          return s;
+        }
+        return null;
+      }).catch(() => null)
+    : Promise.resolve(state.hostSchema);
+  const linksReq = api('GET', '/host-links').catch(() => null);
+  const [skinsRes, pendingRes, linksRes, hostList] = await Promise.all([
     api('GET', '/skins'),
     api('GET', '/pending'),
+    linksReq,
+    hostListReq,
+    schemaReq,
   ]);
   state.skins = skinsRes.skins || [];
   state.pending = pendingRes.pending || [];
+  state.hostLinks = (linksRes && linksRes.ok && linksRes.links
+    && typeof linksRes.links === 'object' && !Array.isArray(linksRes.links)) ? linksRes.links : {};
+  if (hostList) {
+    state.hostThemes = new Map(hostList
+      .filter((t) => t && typeof t.id === 'string' && t.id)
+      .map((t) => [t.id, t]));
+  }
   render();
 }
+
+let hostWatchersBound = false;
+function setupHostThemeWatchers() {
+  if (hostWatchersBound) return;
+  hostWatchersBound = true;
+  if (hostThemes && typeof hostThemes.subscribe === 'function') {
+    try {
+      hostThemes.subscribe(() => { refreshHostThemes().catch(() => {}); });
+    } catch { /* 订阅失败忽略 */ }
+  }
+  try {
+    const snap = getHostThemeSnapshot();
+    state.hostThemeSnapshotKey = String(snap.theme || '') + '|' + String(snap.appearance || '');
+    hana.theme?.subscribe?.((next) => {
+      const key = String((next && next.theme) || '') + '|' + String((next && next.appearance) || '');
+      if (key === state.hostThemeSnapshotKey) return;
+      state.hostThemeSnapshotKey = key;
+      if (state.skins.length) render();
+    });
+  } catch { /* 没有主题通道就只按当前快照渲染 */ }
+}
+
 
   document.getElementById('c-ansi-reset').addEventListener('click', () => {
     for (const n of ANSI_NAMES) ansiValues[n] = String(BASE_COLORS['--term-ansi-' + n]).slice(0, 7);
     buildAnsiGrid();
-    cn.status.textContent = '终端配色已还原基线';
+    setComposerStatus('终端配色已还原基线');
   });
 
 try {
@@ -550,9 +1015,10 @@ try {
   const bh = document.getElementById('brand-hanger');
   if (bh) bh.innerHTML = hangerSVG(22);
   await loadLibrary();
-  setStatus(`衣橱就绪 · ${state.skins.length} 个皮肤`);
+  setupHostThemeWatchers();
+  setStatus(`衣橱就绪 · ${state.skins.length} 个皮肤${hostThemes ? '' : ' · 当前宿主不支持用户自定义主题，仍走旧通道'}`, hostThemes ? undefined : 'warn');
 } catch (e) {
-  setStatus('启动失败：' + e.message + '（后端路由未就绪？）');
+  setStatus('启动失败：' + e.message + '（后端路由未就绪？）', 'error');
 }
 
 /* ══════════════════════════════════════════
@@ -797,13 +1263,13 @@ async function loadBackground(file, which) {
   const mime = file.type || '';
   const isVideo = VIDEO_EXT.has(ext) || /^video\//.test(mime);
   if (isVideo) {
-    cn.status.textContent = statusPrefix + '开任务…';
+    setComposerStatus(statusPrefix + '开任务…');
     try {
       const buf = await file.arrayBuffer();
       const r0 = await api('POST', '/wallpaper/from-video?size=' + buf.byteLength
         + '&dur=10&width=800&fps=10&quality=42&dissolve=8');
       if (!r0 || !r0.ok || !r0.jobId) {
-        setStatus(statusPrefix + '视频转换失败：' + ((r0 && r0.error) || '未知错误'));
+        setStatus(statusPrefix + '视频转换失败：' + ((r0 && r0.error) || '未知错误'), 'error');
         return;
       }
       // 分块传输：宿主代理对大 body 会挂起（0.7.6 实测 20MB 整块卡死），2MB 一块走
@@ -813,7 +1279,7 @@ async function loadBackground(file, which) {
         const off = i * CHUNK;
         const piece = buf.slice(off, Math.min(buf.byteLength, off + CHUNK));
         await api('POST', '/wallpaper/chunk?id=' + encodeURIComponent(r0.jobId) + '&offset=' + off, piece);
-        cn.status.textContent = statusPrefix + '传输视频 ' + Math.round(((i + 1) / total) * 100) + '%…';
+        setComposerStatus(statusPrefix + '传输视频 ' + Math.round(((i + 1) / total) * 100) + '%…');
       }
       await api('POST', '/wallpaper/finalize?id=' + encodeURIComponent(r0.jobId));
       // 任务制：每 0.9s 轮询进度，阶段由后端报（抽帧/编码/降档），前端补已等秒数
@@ -825,7 +1291,7 @@ async function loadBackground(file, which) {
         r = await api('GET', '/wallpaper/job?id=' + encodeURIComponent(r0.jobId));
         if (!r || !r.ok) throw new Error((r && r.error) || '进度查询失败');
         const sec = Math.round((Date.now() - t0) / 1000);
-        cn.status.textContent = statusPrefix + (r.message || r.stage) + '（已等 ' + sec + 's）';
+        setComposerStatus(statusPrefix + (r.message || r.stage) + '（已等 ' + sec + 's）');
         if (r.stage === 'done') break;
         if (r.stage === 'error') throw new Error(r.error || '转换失败');
       }
@@ -839,12 +1305,12 @@ async function loadBackground(file, which) {
       setStatus(statusPrefix + '视频已转动态壁纸：' + res.width + '×' + res.height + ' · '
         + res.frames + ' 帧 · URI ' + fmtMB(res.uriBytes) + ' · 用时 ' + Math.round((Date.now() - t0) / 1000) + 's');
     } catch (e) {
-      setStatus(statusPrefix + '视频转换失败：' + e.message);
+      setStatus(statusPrefix + '视频转换失败：' + e.message, 'error');
     }
     return;
   }
   const isAnimated = ANIMATED_EXT.has(ext) || mime === 'image/webp' || mime === 'image/gif' || mime === 'image/apng';
-  cn.status.textContent = statusPrefix + '处理中…';
+  setComposerStatus(statusPrefix + '处理中…');
   try {
     if (isAnimated) {
       const dataUri = await readFileAsDataURL(file);
@@ -852,7 +1318,7 @@ async function loadBackground(file, which) {
       try { const bmp = await createImageBitmap(file); w = bmp.width; h = bmp.height; if (bmp.close) bmp.close(); } catch (_) {}
       const chk = checkImageFile({ bytes: file.size, width: w, height: h });
       if (!chk.ok) {
-        setStatus(statusPrefix + '动图被拒：' + chk.errors.join('；') + '（实际 ' + fmtMB(chk.actualBytes || file.size) + ' / ' + (w || '?') + '×' + (h || '?') + '）');
+        setStatus(statusPrefix + '动图被拒：' + chk.errors.join('；') + '（实际 ' + fmtMB(chk.actualBytes || file.size) + ' / ' + (w || '?') + '×' + (h || '?') + '）', 'error');
         return;
       }
       let poster = null;
@@ -869,7 +1335,7 @@ async function loadBackground(file, which) {
       setStatus(statusPrefix + '已载入 ' + shr.w + '×' + shr.h + ' · 约 ' + Math.round(shr.bytes / 1024) + ' KB');
     }
   } catch (e) {
-    setStatus(statusPrefix + '读图失败：' + e.message);
+    setStatus(statusPrefix + '读图失败：' + e.message, 'error');
   }
 }
 
@@ -954,11 +1420,11 @@ if (cn.dual) {
       showLight();
       comp.linked = !!(cn.linked && cn.linked.checked);
       applyLinkage('dark');
-      cn.status.textContent = '已开启双套：暗/亮各一套，可分别编辑或用联动自动派生';
+      setComposerStatus('已开启双套：暗/亮各一套，可分别编辑或用联动自动派生');
     } else {
       hideLight();
       comp.editingIsDual = false;
-      cn.status.textContent = '已切回单套（暗色），导出为 v2 单包';
+      setComposerStatus('已切回单套（暗色），导出为 v2 单包');
     }
     updateLivePreview();
   });
@@ -979,7 +1445,7 @@ if (cn.bgInputL) cn.bgInputL.addEventListener('change', async () => {
 if (cn.bgClearL) cn.bgClearL.addEventListener('click', () => {
   comp.bgLight = null;
   renderBgPreview(true);
-  cn.status.textContent = '已清除亮色套背景';
+  setComposerStatus('已清除亮色套背景');
 });
 if (cn.alphaL) cn.alphaL.addEventListener('input', () => {
   if (cn.alphaValL) cn.alphaValL.textContent = Number(cn.alphaL.value).toFixed(2);
@@ -1002,7 +1468,7 @@ document.querySelectorAll('[data-preset]').forEach((btn) => {
     cn.text.value = p.text;
     document.querySelectorAll('[data-preset]').forEach((b) => b.classList.toggle('is-on', b === btn));
     if (comp.bg) applyBgPreview();
-    cn.status.textContent = '已套用预设：' + btn.textContent + '（可直接改单个颜色微调）';
+    setComposerStatus('已套用预设：' + btn.textContent + '（可直接改单个颜色微调）');
     applyLinkage('dark');
     updateLivePreview();
   });
@@ -1012,7 +1478,7 @@ document.querySelectorAll('[data-preset]').forEach((btn) => {
 let editingPackId = null;
 
 async function editSkin(s) {
-  cn.status.textContent = '读取中…';
+  setComposerStatus('读取中…');
   try {
     const r = await api('GET', `/skins/${encodeURIComponent(s.packId)}`);
     const pack = r.pack;
@@ -1114,11 +1580,11 @@ async function editSkin(s) {
     }
 
     cn.save.textContent = '保存修改';
-    cn.status.textContent = '正在编辑：' + ((pack.names && pack.names.zh) || pack.packId) +
-      (comp.dual ? ' · 双套（暗+亮）' : (bgl && bgl.asset ? ' · 已有背景图' : ' · 纯色'));
+    setComposerStatus('正在编辑：' + ((pack.names && pack.names.zh) || pack.packId) +
+      (comp.dual ? ' · 双套（暗+亮）' : (bgl && bgl.asset ? ' · 已有背景图' : ' · 纯色')));
     updateLivePreview();
   } catch (e) {
-    cn.status.textContent = '读取失败：' + e.message;
+    setComposerStatus('读取失败：' + e.message, 'error');
     closeComposer();
   }
 }
@@ -1152,7 +1618,7 @@ function resetComposer() {
   renderBgPreview(false);
   renderBgPreview(true);
   document.querySelectorAll('[data-preset]').forEach((b) => b.classList.remove('is-on'));
-  cn.status.textContent = '';
+  setComposerStatus('');
   updateLivePreview();
 }
 
@@ -1367,7 +1833,7 @@ cn.bgInput.addEventListener('change', async () => {
 cn.bgClear.addEventListener('click', () => {
   comp.bg = null;
   renderBgPreview(false);
-  cn.status.textContent = '已清除背景图（将生成纯色皮肤）';
+  setComposerStatus('已清除背景图（将生成纯色皮肤）');
 });
 
 cn.bgColor.addEventListener('input', () => { if (comp.bg) applyBgPreview(); });
@@ -1376,9 +1842,9 @@ cn.rim.addEventListener('input', () => { cn.rimVal.textContent = Number(cn.rim.v
 cn.blur.addEventListener('input', () => { cn.blurVal.textContent = cn.blur.value; });
 
 cn.shot.addEventListener('click', async () => {
-  if (!cn.name.value.trim()) { cn.status.textContent = '先起个名字，封面上要写。'; cn.name.focus(); return; }
+  if (!cn.name.value.trim()) { setComposerStatus('先起个名字，封面上要写。', 'warn'); cn.name.focus(); return; }
   cn.shot.disabled = true;
-  cn.status.textContent = '渲染中…';
+  setComposerStatus('渲染中…');
   try {
     const data = await renderShot();
     comp.shot = data;
@@ -1387,9 +1853,9 @@ cn.shot.addEventListener('click', async () => {
     img.src = data;
     cn.shotPreview.appendChild(img);
     cn.shotPreview.hidden = false;
-    cn.status.textContent = '封面已生成，保存时随包入库。';
+    setComposerStatus('封面已生成，保存时随包入库。');
   } catch (e) {
-    cn.status.textContent = '渲染失败：' + e.message;
+    setComposerStatus('渲染失败：' + e.message, 'error');
   }
   cn.shot.disabled = false;
 });
@@ -1415,7 +1881,7 @@ cn.save.addEventListener('click', async () => {
   const isEdit = !!editingPackId;
   const packId = isEdit ? editingPackId : (slugify(cn.id.value) || ('mine-' + Date.now().toString(36).slice(-5)));
 
-  if (!name) { cn.status.textContent = '先给皮肤起个名字。'; cn.name.focus(); return; }
+  if (!name) { setComposerStatus('先给皮肤起个名字。', 'warn'); cn.name.focus(); return; }
 
   const bg = cn.bgColor.value;
   const isLight = luminance(bg) > 0.5;
@@ -1494,23 +1960,40 @@ cn.save.addEventListener('click', async () => {
   const budget = checkPackBudget(pack);
   if (!budget.ok) {
     cn.save.disabled = false;
-    cn.status.textContent = '导出被拒：' + budget.errors[0] + `（实际 ${fmtMB(budget.bytes)}）`;
+    setComposerStatus('导出被拒：' + budget.errors[0] + `（实际 ${fmtMB(budget.bytes)}）`, 'error');
     return;
   }
 
   cn.save.disabled = true;
-  cn.status.textContent = '入库中…';
+  setComposerStatus('入库中…');
   try {
     await api('POST', '/skins', { pack });
+    let hostSync = { kind: 'none' };
+    const prevEntries = hostLinkEntries(packId);
+    if (prevEntries.length) {
+      try {
+        hostSync = await syncHostThemesForPack(packId, pack, prevEntries);
+      } catch (e) {
+        hostSync = { kind: 'error', message: hostThemeError(e) };
+      }
+    }
     await loadLibrary();
     resetComposer();
     closeComposer();
-    setStatus(isEdit
-      ? `「${name}」已更新${comp.shot ? '（含新封面）' : ''} · 如果已经启用，请对 agent 说：执行衣橱待办`
-      : `「${name}」已入库 · 共 ${state.skins.length} 个。点「启用」后对 agent 说：执行衣橱待办`);
+    if (hostSync.kind === 'unmappable') {
+      setStatus(`「${name}」已保存，但该包现含背景图/词表外项，宿主用户主题未更新，需停用后走旧通道（${hostSync.reason}）`, 'warn');
+    } else if (hostSync.kind === 'error') {
+      setStatus(`「${name}」已保存，但同步宿主用户主题失败：${hostSync.message}`, 'error');
+    } else if (hostSync.kind === 'updated') {
+      setStatus(`「${name}」已保存 · 已同步宿主用户主题（${hostSync.names.join('、')}）`);
+    } else {
+      setStatus(isEdit
+        ? `「${name}」已更新${comp.shot ? '（含新封面）' : ''} · 若已通过旧通道启用，请对 agent 说：执行衣橱待办`
+        : `「${name}」已入库 · 共 ${state.skins.length} 个。点「启用」：纯配色会使用宿主用户主题，含背景图则走旧通道待办`);
+    }
     cn.save.disabled = false;
   } catch (e) {
-    cn.status.textContent = '入库失败：' + e.message;
+    setComposerStatus('入库失败：' + e.message, 'error');
     cn.save.disabled = false;
   }
 });
@@ -1712,8 +2195,8 @@ async function egApply(source, item, title) {
   try {
     const r = await api('POST', '/eg/apply', { source, item, stage: tgt || undefined });
     if (r && r.ok) { setStatus('已设为桌面：' + (title || item)); await loadEgStages(); renderEgList('a', egState.srcA, egState.itemsA); }
-    else setStatus('设置失败：' + ((r && r.error) || '未知'));
-  } catch (e) { setStatus('设置失败：' + e.message); }
+    else setStatus('设置失败：' + ((r && r.error) || '未知'), 'error');
+  } catch (e) { setStatus('设置失败：' + e.message, 'error'); }
 }
 
 async function egRotate(source, folder) {
@@ -1721,8 +2204,8 @@ async function egRotate(source, folder) {
   try {
     const r = await api('POST', '/eg/rotate', { source, group: folder || '' });
     if (r && r.ok) setStatus('已对本组开启轮播（' + (folder || '未分组') + '）');
-    else setStatus('轮播失败：' + ((r && r.error) || '未知'));
-  } catch (e) { setStatus('轮播失败：' + e.message); }
+    else setStatus('轮播失败：' + ((r && r.error) || '未知'), 'error');
+  } catch (e) { setStatus('轮播失败：' + e.message, 'error'); }
 }
 
 async function makeSkinFromEg(source, item, title, kind) {
@@ -1740,7 +2223,7 @@ async function makeSkinFromEg(source, item, title, kind) {
       comp.bg = { data: r.data, mime: 'image/webp', w: r.width || 0, h: r.height || 0, motion: 'animated-image', poster: r.poster || null };
       openComposer();
       renderBgPreview(false);
-      cn.status.textContent = '已把视频压缩成动图背景（' + (r.width || '?') + '×' + (r.height || '?') + '，约 ' + Math.round((r.bytes || 0) / 1024) + 'KB），调色后点『生成并入库』';
+      setComposerStatus('已把视频压缩成动图背景（' + (r.width || '?') + '×' + (r.height || '?') + '，约 ' + Math.round((r.bytes || 0) / 1024) + 'KB），调色后点『生成并入库』');
     } else {
       const blob = await apiBlob('/eg/image?source=' + encodeURIComponent(source) + '&id=' + encodeURIComponent(item) + '&title=' + encodeURIComponent(title || ''));
       const type = blob.type || 'image/jpeg';
@@ -1748,11 +2231,11 @@ async function makeSkinFromEg(source, item, title, kind) {
       const file = new File([blob], (title || item) + '.' + ext, { type });
       openComposer();
       await loadBackground(file, 'dark');
-      cn.status.textContent = '已从 Evergarden 壁纸「' + (title || item) + '」载入背景，调色后点『生成并入库』（分组 evergarden）';
+      setComposerStatus('已从 Evergarden 壁纸「' + (title || item) + '」载入背景，调色后点『生成并入库』（分组 evergarden）');
     }
     setStatus('已载入，正在工作台编辑…');
   } catch (e) {
-    setStatus((isVid ? '压缩失败：' : '取图失败：') + e.message + '（' + (title || item) + '）');
+    setStatus((isVid ? '压缩失败：' : '取图失败：') + e.message + '（' + (title || item) + '）', 'error');
   }
 }
 
