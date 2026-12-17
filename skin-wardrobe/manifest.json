@@ -25,19 +25,12 @@
     "maxResponseBytes": 67108864
   },
   "contributes": {
-    "cards": [
-      {
-        "id": "panel",
-        "title": "衣橱 · 皮肤库",
-        "description": "浏览已安装皮肤、导入皮肤包、预览与切换。",
-        "route": "/panel.html",
-        "cardForm": "flush",
-        "titlebar": "solid",
-        "face": {
-          "image": "assets/cover-540x720.png"
-        }
+    "settings": {
+      "title": "衣橱 · 皮肤库",
+      "ui": {
+        "route": "/panel.html"
       }
-    ]
+    }
   },
   "icon": "assets/icon-512.png",
   "minAppVersion": "1.1.35-beta"

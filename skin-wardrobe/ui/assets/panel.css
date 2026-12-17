@@ -218,52 +218,168 @@ body.is-dragover .wall-wrap {
   outline-offset: -8px; border-radius: var(--wd-radius);
 }
 
-/* ══════════ 工作台 ══════════ */
-.composer { flex: 1; overflow-y: auto; padding: var(--sp-1) 2px var(--sp-3); }
-
-.composer-head h2 { margin: 0 0 2px; font-size: 15px; font-weight: 700; }
-.composer-head .hint { margin: 0 0 var(--sp-4); font-size: 11px; color: color-mix(in srgb, var(--text, #EDEDED) 48%, transparent); }
-
-.field-row {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-  gap: var(--sp-3); margin-bottom: var(--sp-4);
+/* ══════════ 工作台（两栏 + 实时预览，第二单） ══════════ */
+.composer {
+  flex: 1; overflow-y: auto; padding: var(--sp-1) 2px var(--sp-3);
+  font-size: 14px;
 }
-.field { display: flex; flex-direction: column; gap: var(--sp-1); }
-.field > span { font-size: 10.5px; color: color-mix(in srgb, var(--text, #EDEDED) 52%, transparent); }
-.field input {
-  padding: 7px 10px; border-radius: 8px; font-size: 12px; outline: none;
-  border: 1px solid color-mix(in srgb, var(--text, #EDEDED) 16%, transparent);
+.composer [hidden] { display: none !important; }
+.composer-head,
+.composer-grid {
+  width: 100%; max-width: 1120px; margin-left: auto; margin-right: auto;
+}
+.composer-head {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: var(--sp-4); flex-wrap: wrap; padding: var(--sp-2) 0 var(--sp-3);
+}
+.composer-head h2 { margin: 0 0 4px; font-size: 18px; font-weight: 700; }
+.composer-head .hint { margin: 0; font-size: 12px; color: color-mix(in srgb, var(--text, #EDEDED) 52%, transparent); }
+
+.composer-tabs {
+  display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;
+  padding: 3px; border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--text, #EDEDED) 14%, transparent);
   background: color-mix(in srgb, var(--text, #EDEDED) 4%, transparent);
-  color: var(--text, #EDEDED);
 }
-.field input:focus { border-color: var(--accent, #8A8A96); }
+.composer-tab {
+  appearance: none; border: none; background: transparent; cursor: pointer;
+  min-height: 36px; padding: 6px 16px; border-radius: 7px;
+  font-family: inherit; font-size: 12.5px; color: color-mix(in srgb, var(--text, #EDEDED) 58%, transparent);
+  transition: background .15s ease, color .15s ease; white-space: nowrap;
+}
+.composer-tab:hover { color: var(--text, #EDEDED); }
+.composer-tab.is-on { background: var(--accent, #8A8A96); color: var(--bg, #141313); font-weight: 600; }
 
-/* 背景区 */
-.bg-zone { display: grid; grid-template-columns: 1.4fr 1fr; gap: var(--sp-4); margin-bottom: var(--sp-4); }
-.upload-box { display: block; cursor: pointer; }
-.bg-preview {
-  height: 158px; border-radius: var(--wd-radius);
+.composer-grid {
+  display: grid; grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 24px; align-items: start; padding-bottom: var(--sp-3);
+}
+.composer-controls { min-width: 0; display: flex; flex-direction: column; }
+.composer-side { min-width: 0; position: sticky; top: 0; align-self: start; }
+
+.composer-block {
+  padding: 14px 0 16px;
+  border-top: 1px solid color-mix(in srgb, var(--text, #EDEDED) 10%, transparent);
+}
+.composer-block-title {
+  margin: 0 0 12px; font-size: 13px; font-weight: 700; letter-spacing: .01em;
+  color: color-mix(in srgb, var(--text, #EDEDED) 78%, transparent);
+}
+
+.composer .field-row {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px; margin-bottom: 0;
+}
+.composer .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.composer .field > span { font-size: 12px; color: color-mix(in srgb, var(--text, #EDEDED) 56%, transparent); }
+.composer .field input:not([type]) {
+  min-height: 36px; padding: 8px 11px; font-size: 13.5px; border-radius: 8px;
+}
+.composer .field input:not([type])::placeholder { color: color-mix(in srgb, var(--text, #EDEDED) 38%, transparent); }
+
+/* 自绘控件在工作台内放大，不改 controls.css 的全局尺寸 */
+.composer .wd-select {
+  min-height: 36px; padding: 7px 11px; font-size: 13.5px; border-radius: 8px;
+}
+.composer .link-row .wd-select,
+.composer .dual-block .field .wd-select { min-width: 150px; max-width: 100%; }
+.composer .field-color .wd-color-trigger { width: 56px; height: 40px; border-radius: 9px; }
+.composer .ansi-cell .wd-color-trigger { width: 100%; height: 26px; border-radius: 6px; }
+.composer input[type="range"].wd-range { height: 22px; }
+.composer input[type="range"].wd-range::-webkit-slider-thumb { width: 18px; height: 18px; margin-top: -6px; }
+.composer input[type="checkbox"].wd-switch {
+  width: 40px; height: 22px;
+  background-size: 18px 18px; background-position: 1px center;
+  background-image: radial-gradient(circle at center, #fff 0, #fff 8px, color-mix(in srgb, #000 22%, transparent) 8px, color-mix(in srgb, #000 22%, transparent) 9px, transparent 9px);
+}
+.composer input[type="checkbox"].wd-switch:checked { background-position: 19px center; }
+.composer .switch { display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer; }
+.composer .btn { min-height: 36px; font-size: 13px; }
+.composer .chip { min-height: 36px; display: inline-flex; align-items: center; }
+
+/* 配色与背景 */
+.composer .dual-block {
+  display: flex; align-items: center; gap: 12px 16px; flex-wrap: wrap;
+  padding: 12px 14px; margin-bottom: 14px;
+  border: 1px solid color-mix(in srgb, var(--text, #EDEDED) 12%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--text, #EDEDED) 3%, transparent);
+}
+.composer .link-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.composer .dual-block .field { flex: 1 1 220px; }
+.composer .composer-page { padding: 0; }
+.composer .light-only { margin-bottom: 0; }
+
+.composer .preset-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.composer .preset-label { font-size: 12px; color: color-mix(in srgb, var(--text, #EDEDED) 56%, transparent); margin-right: 2px; }
+.composer .preset-row .chip { font-size: 12.5px; padding: 6px 14px; }
+.composer .preset-row .chip.is-on {
+  background: var(--accent, #8A8A96); border-color: var(--accent, #8A8A96); color: var(--bg, #141313);
+}
+
+.composer .color-row { display: flex; gap: 18px; flex-wrap: wrap; margin-bottom: 16px; }
+.composer .field-color {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  font-size: 12px; color: color-mix(in srgb, var(--text, #EDEDED) 56%, transparent);
+}
+
+.composer .bg-zone { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 18px; margin-bottom: 0; }
+.composer .upload-box { display: block; cursor: pointer; }
+.composer .bg-preview {
+  height: 190px; border-radius: 12px;
   border: 1px dashed color-mix(in srgb, var(--text, #EDEDED) 18%, transparent);
   background: color-mix(in srgb, var(--text, #EDEDED) 3%, transparent);
   background-size: cover; background-position: 50% 50%;
   display: flex; align-items: center; justify-content: center; text-align: center;
-  font-size: 12px; color: color-mix(in srgb, var(--text, #EDEDED) 50%, transparent);
+  font-size: 12.5px; color: color-mix(in srgb, var(--text, #EDEDED) 50%, transparent);
   line-height: 1.7; overflow: hidden;
 }
-.bg-preview small { font-size: 10px; opacity: .75; }
-.upload-box:hover .bg-preview { border-color: var(--accent, #8A8A96); }
+.composer .bg-preview small { font-size: 11px; opacity: .75; }
+.composer .upload-box:hover .bg-preview { border-color: var(--accent, #8A8A96); }
+.composer .bg-preview img.anim-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.composer .bg-controls { display: flex; flex-direction: column; gap: 12px; justify-content: center; }
+.composer .field-slider { display: flex; flex-direction: column; gap: 6px; }
+.composer .field-slider > span { font-size: 12px; color: color-mix(in srgb, var(--text, #EDEDED) 56%, transparent); }
+.composer .field-slider b { color: var(--text, #EDEDED); font-weight: 600; }
+.composer .micro-hint { margin: 0; font-size: 11.5px; line-height: 1.6; color: color-mix(in srgb, var(--text, #EDEDED) 44%, transparent); }
 
-.bg-controls { display: flex; flex-direction: column; gap: var(--sp-3); justify-content: center; }
-.field-slider { display: flex; flex-direction: column; gap: 5px; }
-.field-slider > span { font-size: 10.5px; color: color-mix(in srgb, var(--text, #EDEDED) 52%, transparent); }
-.field-slider b { color: var(--text, #EDEDED); font-weight: 600; }
-.field-slider input[type=range] { width: 100%; accent-color: var(--accent, #8A8A96); }
-.field-slider select {
-  padding: 6px 9px; border-radius: 8px; font-size: 12px;
-  border: 1px solid color-mix(in srgb, var(--text, #EDEDED) 16%, transparent);
-  background: var(--bg, #141313); color: var(--text, #EDEDED);
+/* 形状与材质 */
+.composer .shape-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; margin-bottom: 0; }
+
+/* 高级折叠区 */
+.composer .adv-block {
+  margin-bottom: 0;
+  border: 1px solid color-mix(in srgb, var(--text, #EDEDED) 10%, transparent);
+  border-radius: 10px; overflow: hidden;
 }
-.micro-hint { margin: 0; font-size: 10px; line-height: 1.6; color: color-mix(in srgb, var(--text, #EDEDED) 40%, transparent); }
+.composer .adv-block summary {
+  padding: 11px 14px; font-size: 13px; font-weight: 600; cursor: pointer; user-select: none;
+  color: color-mix(in srgb, var(--text, #EDEDED) 62%, transparent);
+}
+.composer .adv-block summary:hover { color: var(--text, #EDEDED); }
+.composer .adv-body { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 12px; }
+.composer .font-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 16px; }
+.composer .ansi-grid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 8px 6px; }
+.composer .ansi-cell { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.composer .ansi-cell span { font-size: 10.5px; color: color-mix(in srgb, var(--text, #EDEDED) 48%, transparent); }
+
+/* 封面 */
+.composer .shot-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.composer .shot-preview {
+  border-radius: 10px; overflow: hidden; width: 280px; max-width: 100%;
+  border: 1px solid color-mix(in srgb, var(--text, #EDEDED) 14%, transparent);
+}
+.composer .shot-preview img { width: 100%; display: block; }
+
+/* 底栏 */
+.composer .composer-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 14px 0 4px;
+  border-top: 1px solid color-mix(in srgb, var(--text, #EDEDED) 10%, transparent);
+}
+.composer .c-status { font-size: 12px; color: color-mix(in srgb, var(--text, #EDEDED) 54%, transparent); flex: 1; min-width: 0; }
+.composer .composer-actions { display: flex; gap: 8px; flex: 0 0 auto; }
+.composer .composer-actions .btn { padding: 8px 20px; }
 
 /* 内置主题 */
 .prebuilt-row { display: flex; align-items: flex-start; gap: var(--sp-3); margin-bottom: var(--sp-4); flex-wrap: wrap; }
@@ -286,94 +402,85 @@ body.is-dragover .wall-wrap {
   box-shadow: 0 0 0 1px var(--accent, #8A8A96);
 }
 
-/* 预设行 */
-.preset-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-bottom: var(--sp-3); }
-.preset-label { font-size: 10.5px; color: color-mix(in srgb, var(--text, #EDEDED) 52%, transparent); margin-right: 2px; }
-.preset-row .chip.is-on {
-  background: var(--accent, #8A8A96); border-color: var(--accent, #8A8A96);
-  color: var(--bg, #141313);
-}
-
-/* 形状滑杆 */
-.shape-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--sp-4); margin-bottom: var(--sp-4); }
-
-/* 颜色行 */
-.color-row { display: flex; gap: var(--sp-4); flex-wrap: wrap; margin-bottom: var(--sp-4); }
-.field-color {
-  display: flex; flex-direction: column; align-items: center; gap: 5px;
-  font-size: 10.5px; color: color-mix(in srgb, var(--text, #EDEDED) 52%, transparent);
-}
-.field-color input[type=color] {
-  width: 48px; height: 32px; padding: 0;
-  border: 1px solid color-mix(in srgb, var(--text, #EDEDED) 18%, transparent);
-  border-radius: 8px; background: transparent; cursor: pointer;
-}
-
-/* 高级折叠区 */
-.adv-block {
-  margin-bottom: var(--sp-4);
-  border: 1px solid color-mix(in srgb, var(--text, #EDEDED) 10%, transparent);
-  border-radius: 10px; overflow: hidden;
-}
-.adv-block summary {
-  padding: 9px 13px; font-size: 12px; cursor: pointer; user-select: none;
-  color: color-mix(in srgb, var(--text, #EDEDED) 58%, transparent);
-}
-.adv-block summary:hover { color: var(--text, #EDEDED); }
-.adv-body { padding: 10px 13px 13px; display: flex; flex-direction: column; gap: var(--sp-3); }
-.font-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: var(--sp-3); }
-.ansi-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; }
-.ansi-cell { display: flex; flex-direction: column; align-items: center; gap: 2px; }
-.ansi-cell input[type=color] {
-  width: 100%; height: 22px; padding: 0;
-  border: 1px solid color-mix(in srgb, var(--text, #EDEDED) 16%, transparent);
-  border-radius: 6px; background: transparent; cursor: pointer;
-}
-.ansi-cell span { font-size: 9px; color: color-mix(in srgb, var(--text, #EDEDED) 44%, transparent); }
-
-/* 封面预览 */
-.shot-row { display: flex; align-items: center; gap: var(--sp-3); margin-bottom: var(--sp-3); }
-.shot-preview { border-radius: 10px; overflow: hidden; border: 1px solid color-mix(in srgb, var(--text, #EDEDED) 14%, transparent); width: 240px; }
-.shot-preview img { width: 100%; display: block; }
-
-/* 底部 */
-.composer-foot {
-  display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3);
-  padding-top: var(--sp-3);
-  border-top: 1px solid color-mix(in srgb, var(--text, #EDEDED) 10%, transparent);
-}
-.c-status { font-size: 11px; color: color-mix(in srgb, var(--text, #EDEDED) 50%, transparent); flex: 1; min-width: 0; }
-.composer-actions { display: flex; gap: var(--sp-2); }
-.composer-actions .btn { padding: 8px 20px; }
-
-/* ── v3 双套 / 动图 ── */
-.dual-block {
-  display: flex; align-items: center; gap: var(--sp-4); flex-wrap: wrap;
-  padding: var(--sp-3) var(--sp-4);
-  margin-bottom: var(--sp-4);
+/* ── 实时预览 ── */
+.live-preview {
+  padding: 14px; border-radius: 14px;
   border: 1px solid color-mix(in srgb, var(--text, #EDEDED) 12%, transparent);
-  border-radius: 10px;
   background: color-mix(in srgb, var(--text, #EDEDED) 3%, transparent);
 }
-.dual-block .switch { display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
-.dual-block .switch input { accent-color: var(--accent, #8A8A96); width: 15px; height: 15px; }
-.link-row { display: flex; align-items: center; gap: var(--sp-3); }
-.link-row select {
-  padding: 5px 9px; border-radius: 8px; font-size: 12px;
-  border: 1px solid color-mix(in srgb, var(--text, #EDEDED) 16%, transparent);
-  background: var(--bg, #141313); color: var(--text, #EDEDED);
+.lp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.lp-title { font-size: 13px; font-weight: 700; }
+.lp-tag { font-size: 10.5px; letter-spacing: .03em; color: color-mix(in srgb, var(--text, #EDEDED) 46%, transparent); }
+.lp-stage {
+  position: relative; aspect-ratio: 16 / 10; overflow: hidden;
+  border-radius: var(--lp-radius, 18px);
+  background: var(--lp-bg, #141313);
+  border: 1px solid color-mix(in srgb, var(--lp-text, #EDEDED) var(--lp-edge, 14%), transparent);
+  isolation: isolate;
 }
-.light-only { margin-bottom: var(--sp-4); }
-.sub-h {
-  margin: var(--sp-3) 0 var(--sp-2); font-size: 12px; font-weight: 600;
-  color: color-mix(in srgb, var(--text, #EDEDED) 70%, transparent);
-  letter-spacing: .02em;
+.lp-bg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.lp-bg[hidden] { display: none; }
+.lp-mask { position: absolute; inset: 0; pointer-events: none; }
+.lp-mask[hidden] { display: none; }
+.lp-shell { position: absolute; inset: 0; display: flex; }
+.lp-sidebar {
+  flex: 0 0 25%; display: flex; flex-direction: column; align-items: center; gap: 8px;
+  padding: 10px 8px;
+  background: color-mix(in srgb, var(--lp-bg, #141313) 78%, var(--lp-card, #1E1D1E) 22%);
+  border-right: 1px solid color-mix(in srgb, var(--lp-text, #EDEDED) var(--lp-edge, 14%), transparent);
+  backdrop-filter: blur(var(--lp-blur, 12px));
 }
-/* 动图预览：<img> 填满预览框并居中，在浏览器里真会动（验收 7） */
-.bg-preview img.anim-img {
-  width: 100%; height: 100%; object-fit: cover; display: block;
+.lp-avatar {
+  width: 18px; height: 18px; border-radius: 50%; flex: 0 0 auto;
+  background: var(--lp-accent, #CD5B85); margin-bottom: 4px;
+}
+.lp-nav { width: 72%; height: 6px; border-radius: 3px; background: var(--lp-text, #EDEDED); opacity: .22; flex: 0 0 auto; }
+.lp-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px; }
+.lp-bubble {
+  display: flex; flex-direction: column; gap: 5px; padding: 8px 10px;
+  border-radius: var(--lp-radius-soft, 12px);
+  border: 1px solid color-mix(in srgb, var(--lp-text, #EDEDED) var(--lp-edge, 14%), transparent);
+  backdrop-filter: blur(var(--lp-blur, 12px));
+}
+.lp-bubble-them { width: 64%; background: color-mix(in srgb, var(--lp-card, #1E1D1E) 88%, transparent); color: var(--lp-text, #EDEDED); }
+.lp-bubble-me { align-self: flex-end; width: 54%; background: var(--lp-accent, #CD5B85); color: var(--lp-bg, #141313); border-color: transparent; }
+.lp-bubble i { display: block; height: 4px; border-radius: 2px; background: currentColor; opacity: .55; }
+.lp-bubble i:nth-child(2) { width: 62%; opacity: .38; }
+.lp-input {
+  margin-top: auto; display: flex; align-items: center; gap: 8px; padding: 7px 8px;
+  border-radius: var(--lp-radius-soft, 12px);
+  background: color-mix(in srgb, var(--lp-card, #1E1D1E) 82%, transparent);
+  border: 1px solid color-mix(in srgb, var(--lp-text, #EDEDED) var(--lp-edge, 14%), transparent);
+  backdrop-filter: blur(var(--lp-blur, 12px));
+}
+.lp-input i { flex: 1 1 auto; height: 5px; border-radius: 3px; background: var(--lp-text, #EDEDED); opacity: .2; }
+.lp-send { flex: 0 0 16px; width: 16px; height: 16px; border-radius: 50%; background: var(--lp-accent, #CD5B85); }
+.lp-dots { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.lp-dot { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.lp-dot-sw {
+  display: block; height: 16px; border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--text, #EDEDED) 18%, transparent);
+}
+.lp-dot-hex {
+  font: 9.5px/1.3 ui-monospace, SFMono-Regular, Consolas, monospace;
+  color: color-mix(in srgb, var(--text, #EDEDED) 58%, transparent);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.lp-status {
+  margin-top: 10px; padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--text, #EDEDED) 10%, transparent);
+  font-size: 11.5px; color: color-mix(in srgb, var(--text, #EDEDED) 54%, transparent);
 }
 
+@media (max-width: 800px) {
+  .composer-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .composer-side { order: -1; position: static; }
+  .lp-stage { aspect-ratio: 16 / 9; max-height: 200px; }
+  .composer .field-row { grid-template-columns: minmax(0, 1fr); }
+  .composer .shape-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .composer .bg-zone { grid-template-columns: minmax(0, 1fr); }
+  .composer .font-row { grid-template-columns: minmax(0, 1fr); }
+}
 /* ════════════════════════════════════════════
    界面主题：卡片自身的亮 / 暗（与皮肤包无关）
    - 默认（无 data-ui）= 跟随宿主主题，沿用宿主变量（现状行为）

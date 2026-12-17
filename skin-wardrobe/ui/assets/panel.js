@@ -1,4 +1,5 @@
 import { hana } from './sdk.js';
+import { enhanceSelects, enhanceRanges, enhanceColors, closeAllPickers } from './controls.mjs';
 import {
   BASE_COLORS, PRESETS, hex2rgb, toHex, shade, luminance, deriveColors,
   SCHEMA_V3, IMG_MAX_BYTES, PACK_MAX_BYTES, ANIMATED_EXT, VIDEO_EXT,
@@ -81,6 +82,12 @@ function applyUiMode(mode) {
 }
 
 applyUiMode(uiMode);
+
+/* 自绘控件：原生 select / range / color 保留为状态源，仅换外观 */
+enhanceSelects(document);
+enhanceRanges(document);
+enhanceColors(document);
+
 if (uiThemeBtn) {
   uiThemeBtn.addEventListener('click', () => {
     const next = UI_MODES[(UI_MODES.indexOf(uiMode) + 1) % UI_MODES.length];
@@ -581,6 +588,7 @@ const comp = {
   linkMode: 'same-hue', // same-hue | inverse | complement
   rimTouched: false,    // 用户手动调过 rim 否（未调则亮套用默认 0.12）
   editingIsDual: false, // 正在编辑的是否 v3 双套包
+  page: 'dark',        // 工作台当前查看的外观页：dark | light
 };
 
 const cn = {
@@ -635,6 +643,119 @@ const cn = {
   accentL: document.getElementById('c-accent-l'),
   textL: document.getElementById('c-text-l'),
 };
+
+/* ── 实时预览与双套外观页 ── */
+const composerRoot = document.getElementById('composer');
+const pageTabWrap = document.querySelector('#composer .composer-tabs');
+const pageTabs = Array.from(document.querySelectorAll('#composer .composer-tab'));
+const composerPages = Array.from(document.querySelectorAll('#composer .composer-page'));
+const lp = (() => {
+  const root = document.querySelector('#composer .live-preview');
+  if (!root) return { root: null };
+  return {
+    root,
+    title: root.querySelector('.lp-title'),
+    bg: root.querySelector('.lp-bg'),
+    bgFor: null,
+    mask: root.querySelector('.lp-mask'),
+    dots: Array.from(root.querySelectorAll('.lp-dot')),
+    status: root.querySelector('.lp-status'),
+  };
+})();
+let lpRaf = 0;
+
+function updateLivePreview() {
+  if (lpRaf) return;
+  if (typeof requestAnimationFrame === 'function') {
+    lpRaf = requestAnimationFrame(() => { lpRaf = 0; renderLivePreview(); });
+  } else {
+    renderLivePreview();
+  }
+}
+
+function renderLivePreview() {
+  if (!lp.root) return;
+  const light = !!(comp.dual && comp.page === 'light');
+  const bgColor = (light ? cn.bgColorL : cn.bgColor)?.value || '#141313';
+  const cardColor = (light ? cn.cardL : cn.card)?.value || '#1E1D1E';
+  const accentColor = (light ? cn.accentL : cn.accent)?.value || '#CD5B85';
+  const textColor = (light ? cn.textL : cn.text)?.value || '#F0EFF0';
+  const alpha = Number((light ? cn.alphaL : cn.alpha)?.value ?? 0.6);
+  const radius = Number(cn.radius ? cn.radius.value : 18);
+  const rim = Number(cn.rim ? cn.rim.value : 0.26);
+  const blur = Number(cn.blur ? cn.blur.value : 26);
+  const bgObj = light ? comp.bgLight : comp.bg;
+  const hasBg = !!(bgObj && bgObj.data);
+  const pos = ((light ? cn.posL : cn.pos)?.value) || '50% 50%';
+
+  const st = lp.root.style;
+  st.setProperty('--lp-bg', bgColor);
+  st.setProperty('--lp-card', cardColor);
+  st.setProperty('--lp-accent', accentColor);
+  st.setProperty('--lp-text', textColor);
+  st.setProperty('--lp-radius', Math.max(0, radius) + 'px');
+  st.setProperty('--lp-radius-soft', Math.max(0, Math.min(radius, 14)) + 'px');
+  st.setProperty('--lp-edge', Math.round(6 + Math.max(0, Math.min(0.8, rim)) * 35) + '%');
+  st.setProperty('--lp-blur', Math.max(0, Math.min(24, Math.round(blur / 2))) + 'px');
+
+  if (hasBg) {
+    if (lp.bgFor !== bgObj) {
+      lp.bg.src = bgObj.data;
+      lp.bgFor = bgObj;
+    }
+    lp.bg.hidden = false;
+    lp.bg.style.objectPosition = pos;
+    lp.mask.hidden = false;
+    const [r, g, b] = hex2rgb(bgColor);
+    lp.mask.style.backgroundColor = 'rgba(' + r + ',' + g + ',' + b + ',' + Math.max(0, Math.min(1, alpha)) + ')';
+  } else {
+    lp.bg.hidden = true;
+    if (lp.bgFor) {
+      lp.bg.removeAttribute('src');
+      lp.bgFor = null;
+    }
+    lp.mask.hidden = true;
+    lp.mask.style.backgroundColor = '';
+  }
+
+  const dotVals = { bg: bgColor, card: cardColor, accent: accentColor, text: textColor };
+  for (const dot of lp.dots) {
+    const val = dotVals[dot.dataset.role] || bgColor;
+    const sw = dot.querySelector('.lp-dot-sw');
+    const hx = dot.querySelector('.lp-dot-hex');
+    if (sw) sw.style.backgroundColor = val;
+    if (hx) hx.textContent = String(val).toLowerCase();
+    dot.title = ((dot.dataset.label || '') + ' ' + String(val).toLowerCase()).trim();
+  }
+  if (lp.title) lp.title.textContent = light ? '亮色套' : '暗色套';
+  if (lp.status) {
+    lp.status.textContent = (light ? '亮色套' : '暗色套') + ' · 遮罩 ' + alpha.toFixed(2) +
+      ' · ' + (hasBg ? '有背景图' : '纯色');
+  }
+}
+
+function showPage(page) {
+  comp.page = page === 'light' ? 'light' : 'dark';
+  for (const el of composerPages) el.hidden = el.dataset.page !== comp.page;
+  for (const tb of pageTabs) {
+    const on = tb.dataset.page === comp.page;
+    tb.classList.toggle('is-on', on);
+    tb.setAttribute('aria-selected', on ? 'true' : 'false');
+  }
+  updateLivePreview();
+}
+
+for (const tb of pageTabs) {
+  tb.addEventListener('click', () => {
+    if (tb.dataset.page === 'light' && !comp.dual) return;
+    showPage(tb.dataset.page);
+  });
+}
+if (composerRoot) {
+  composerRoot.addEventListener('input', updateLivePreview);
+  composerRoot.addEventListener('change', updateLivePreview);
+}
+updateLivePreview();
 
 /* ════════════════════════════════════════════════════════════════
    v3 工作台线：双套（暗+亮）编辑 / 动图上传与预览 / 预算门禁
@@ -751,6 +872,7 @@ async function loadBackground(file, which) {
 
 /** 背景预览：动图用 <img src=dataURI>（真会动），静态用 CSS 背景（验收 7）。 */
 function renderBgPreview(isLightCol) {
+  updateLivePreview();
   const obj = isLightCol ? comp.bgLight : comp.bg;
   const previewEl = isLightCol ? cn.bgPreviewL : cn.bgPreview;
   const alphaEl = isLightCol ? cn.alphaL : cn.alpha;
@@ -786,10 +908,15 @@ function renderBgPreview(isLightCol) {
 function showLight() {
   if (cn.lightWrap) cn.lightWrap.hidden = false;
   if (cn.linkWrap) cn.linkWrap.hidden = false;
+  if (pageTabWrap) pageTabWrap.hidden = false;
+  showPage(comp.page === 'light' ? 'light' : 'dark');
 }
 function hideLight() {
   if (cn.lightWrap) cn.lightWrap.hidden = true;
   if (cn.linkWrap) cn.linkWrap.hidden = true;
+  if (pageTabWrap) pageTabWrap.hidden = true;
+  if (comp.page === 'light') showPage('dark');
+  else updateLivePreview();
 }
 
 /** 联动：改一栏，按 mode 自动派生另一栏（规格 §4.1）。 */
@@ -813,6 +940,7 @@ function applyLinkage(source) {
   }
   renderBgPreview(false);
   renderBgPreview(true);
+  updateLivePreview();
 }
 
 /* ── 双套开关 / 联动 / 亮色套控件 接线 ── */
@@ -829,6 +957,7 @@ if (cn.dual) {
       comp.editingIsDual = false;
       cn.status.textContent = '已切回单套（暗色），导出为 v2 单包';
     }
+    updateLivePreview();
   });
 }
 if (cn.linked) {
@@ -872,6 +1001,7 @@ document.querySelectorAll('[data-preset]').forEach((btn) => {
     if (comp.bg) applyBgPreview();
     cn.status.textContent = '已套用预设：' + btn.textContent + '（可直接改单个颜色微调）';
     applyLinkage('dark');
+    updateLivePreview();
   });
 });
 
@@ -983,6 +1113,7 @@ async function editSkin(s) {
     cn.save.textContent = '保存修改';
     cn.status.textContent = '正在编辑：' + ((pack.names && pack.names.zh) || pack.packId) +
       (comp.dual ? ' · 双套（暗+亮）' : (bgl && bgl.asset ? ' · 已有背景图' : ' · 纯色'));
+    updateLivePreview();
   } catch (e) {
     cn.status.textContent = '读取失败：' + e.message;
     closeComposer();
@@ -1014,10 +1145,12 @@ function resetComposer() {
   if (cn.linkMode) cn.linkMode.value = 'same-hue';
   if (cn.adaptive) cn.adaptive.value = 'manual';
   hideLight();
+  showPage('dark');
   renderBgPreview(false);
   renderBgPreview(true);
   document.querySelectorAll('[data-preset]').forEach((b) => b.classList.remove('is-on'));
   cn.status.textContent = '';
+  updateLivePreview();
 }
 
 cn.cancel.addEventListener('click', () => { resetComposer(); closeComposer(); });
@@ -1029,6 +1162,7 @@ let ansiValues = {};
 function buildAnsiGrid() {
   const grid = document.getElementById('c-ansi');
   if (!grid) return;
+  closeAllPickers();
   grid.innerHTML = '';
   ansiValues = {};
   for (const n of ANSI_NAMES) {
@@ -1046,6 +1180,7 @@ function buildAnsiGrid() {
     wrap.appendChild(lab);
     grid.appendChild(wrap);
   }
+  enhanceColors(grid);
 }
 
 function readAnsiFrom(colors) {
@@ -1194,6 +1329,7 @@ function roundRect(ctx, x, y, w, h, r) {
 
 function openComposer() {
   buildAnsiGrid();
+  showPage('dark');
   cn.section.hidden = false;
   const vs = document.getElementById('view-skins');
   const ve = document.getElementById('view-evergarden');
@@ -1202,6 +1338,7 @@ function openComposer() {
   if (ve) ve.hidden = true;
   if (tb) tb.hidden = true;
   cn.name.focus();
+  updateLivePreview();
 }
 
 function closeComposer() {
