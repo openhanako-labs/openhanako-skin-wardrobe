@@ -134,6 +134,8 @@ const state = {
   /** 宿主主题变量 schema 缓存（getSchema()） */
   hostSchema: null,
   hostThemeSnapshotKey: '',
+  /** 最近一次确认已在宿主生效的自定义主题 id；某些 surface 的 theme 快照只回内置主题 id，拿它兜底 */
+  appliedHostThemeId: null,
 };
 
 /* ── HTTP ──
@@ -343,7 +345,7 @@ function skinState(s) {
   if (alive.length) {
     const snap = getHostThemeSnapshot();
     const desired = desiredHostEntry(alive);
-    const current = typeof snap.theme === 'string' ? snap.theme : '';
+    const current = state.appliedHostThemeId || (typeof snap.theme === 'string' ? snap.theme : '');
     const applied = !!(desired && current && desired.id === current);
     return { kind: 'host', entries: alive, desired, applied, currentTheme: current };
   }
@@ -626,6 +628,7 @@ async function createAndApplyHostThemes(s, mapped) {
       ? (created.find((c) => c.key === appearance) || created.find((c) => c.key === 'dark') || created[0])
       : created[0];
     await hostThemes.apply(target.id);
+    state.appliedHostThemeId = target.id;
     await refreshHostThemes();
     setStatus(`已在宿主建好用户主题并应用（主题名：${target.name}）· 已请求宿主切换主题`);
   } catch (e) {
@@ -720,6 +723,7 @@ async function applyHostLinked(s, entry, btn) {
   btn.disabled = true;
   try {
     await hostThemes.apply(entry.id);
+    state.appliedHostThemeId = entry.id;
     await refreshHostThemes();
     setStatus(`已请求宿主切换主题：${entry.name || entry.id}`);
   } catch (e) {
@@ -754,6 +758,7 @@ async function disableHostLinked(s, btn) {
       }
     }
     await saveHostLinks(s.packId, null);
+    if (entries.some((e) => e.id === state.appliedHostThemeId)) state.appliedHostThemeId = null;
     await refreshHostThemes();
     setStatus(`已停用并从宿主移除用户主题：${displayName(s)}`);
   } catch (e) {
@@ -988,16 +993,25 @@ function setupHostThemeWatchers() {
   hostWatchersBound = true;
   if (hostThemes && typeof hostThemes.subscribe === 'function') {
     try {
-      hostThemes.subscribe(() => { refreshHostThemes().catch(() => {}); });
+      hostThemes.subscribe((change) => {
+        const kind = change && change.kind;
+        const id = change && typeof change.id === 'string' ? change.id : '';
+        if (kind === 'applied' && id) state.appliedHostThemeId = id;
+        if (kind === 'removed' && id && id === state.appliedHostThemeId) state.appliedHostThemeId = null;
+        refreshHostThemes().catch(() => {});
+      });
     } catch { /* 订阅失败忽略 */ }
   }
   try {
     const snap = getHostThemeSnapshot();
     state.hostThemeSnapshotKey = String(snap.theme || '') + '|' + String(snap.appearance || '');
     hana.theme?.subscribe?.((next) => {
-      const key = String((next && next.theme) || '') + '|' + String((next && next.appearance) || '');
+      const nextTheme = String((next && next.theme) || '');
+      const key = nextTheme + '|' + String((next && next.appearance) || '');
       if (key === state.hostThemeSnapshotKey) return;
       state.hostThemeSnapshotKey = key;
+      if (nextTheme.startsWith('custom:')) state.appliedHostThemeId = nextTheme;
+      else if (nextTheme) state.appliedHostThemeId = null;
       if (state.skins.length) render();
     });
   } catch { /* 没有主题通道就只按当前快照渲染 */ }
