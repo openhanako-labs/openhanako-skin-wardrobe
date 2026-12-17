@@ -1,0 +1,398 @@
+/* ══════════════════════════════════════════════
+   衣橱 · 自绘控件（controls.mjs 配套）
+   原生 select / range / color / checkbox 保留为状态源、仅视觉隐藏；
+   颜色只用 --bg / --text / --accent 与 color-mix 推导，三态外观一致成立。
+   ══════════════════════════════════════════════ */
+
+/* ── 自绘下拉 ── */
+.wd-select-native { display: none !important; }
+
+.wd-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 5px 9px;
+  border: 1px solid color-mix(in srgb, var(--text, #EDEDED) 16%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text, #EDEDED) 4%, transparent);
+  color: var(--text, #EDEDED);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  transition: border-color .15s ease, background .15s ease, box-shadow .15s ease;
+}
+.wd-select:hover {
+  border-color: color-mix(in srgb, var(--text, #EDEDED) 32%, transparent);
+  background: color-mix(in srgb, var(--text, #EDEDED) 7%, transparent);
+}
+.wd-select:focus-visible {
+  outline: none;
+  border-color: var(--accent, #8A8A96);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #8A8A96) 22%, transparent);
+}
+.wd-select.open,
+.wd-select[aria-expanded="true"] {
+  border-color: var(--accent, #8A8A96);
+}
+.wd-select-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+.wd-select::after {
+  content: "";
+  flex: 0 0 8px;
+  width: 8px;
+  height: 8px;
+  margin-left: 2px;
+  background: currentColor;
+  opacity: .55;
+  -webkit-mask: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 4l4 4 4-4'/%3E%3C/svg%3E") center/contain no-repeat;
+  mask: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 4l4 4 4-4'/%3E%3C/svg%3E") center/contain no-repeat;
+  transition: transform .15s ease;
+}
+.wd-select[aria-expanded="true"]::after { transform: rotate(180deg); }
+
+.wd-select-panel {
+  position: fixed;
+  z-index: 2600;
+  box-sizing: border-box;
+  min-width: 120px;
+  max-height: 240px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border: 1px solid color-mix(in srgb, var(--text, #EDEDED) 16%, transparent);
+  border-radius: 10px;
+  background: var(--bg, #141313);
+  color: var(--text, #EDEDED);
+  box-shadow: 0 10px 26px color-mix(in srgb, #000 20%, transparent), 0 2px 8px color-mix(in srgb, #000 10%, transparent);
+  opacity: 0;
+  transform: scale(.97) translateY(-4px);
+  transform-origin: top left;
+  transition: opacity .12s ease, transform .12s ease;
+  pointer-events: none;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text, #EDEDED) 22%, transparent) transparent;
+}
+.wd-select-panel.flip { transform-origin: bottom left; }
+.wd-select-panel.open { opacity: 1; transform: scale(1) translateY(0); pointer-events: auto; }
+.wd-select-panel::-webkit-scrollbar { width: 8px; }
+.wd-select-panel::-webkit-scrollbar-track { background: transparent; }
+.wd-select-panel::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text, #EDEDED) 22%, transparent);
+  border-radius: 4px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.wd-select-panel::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--text, #EDEDED) 40%, transparent);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+.wd-select-group {
+  padding: 8px 12px 4px;
+  font-size: 10px;
+  letter-spacing: .04em;
+  color: color-mix(in srgb, var(--text, #EDEDED) 45%, transparent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wd-select-option {
+  position: relative;
+  padding: 7px 12px 7px 24px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text, #EDEDED);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background .12s ease;
+}
+.wd-select-option:hover,
+.wd-select-option.active { background: color-mix(in srgb, var(--text, #EDEDED) 8%, transparent); }
+.wd-select-option[aria-selected="true"] {
+  background: var(--accent, #8A8A96);
+  color: var(--bg, #141313);
+}
+.wd-select-option[aria-selected="true"]::before {
+  content: "\2713";
+  position: absolute;
+  left: 9px;
+  color: var(--bg, #141313);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+/* ── 开关（纯 CSS 轨道 + 滑块） ── */
+input[type="checkbox"].wd-switch {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  flex: 0 0 auto;
+  width: 36px;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  vertical-align: middle;
+  border: 1px solid color-mix(in srgb, var(--text, #EDEDED) 16%, transparent);
+  border-radius: 999px;
+  background-color: color-mix(in srgb, var(--text, #EDEDED) 22%, transparent);
+  background-image: radial-gradient(circle at center, #fff 0, #fff 7px, color-mix(in srgb, #000 22%, transparent) 7px, color-mix(in srgb, #000 22%, transparent) 8px, transparent 8px);
+  background-size: 16px 16px;
+  background-repeat: no-repeat;
+  background-position: 1px center;
+  cursor: pointer;
+  transition: background-color .18s ease, background-position .18s ease, border-color .18s ease, box-shadow .15s ease;
+}
+input[type="checkbox"].wd-switch:hover {
+  border-color: color-mix(in srgb, var(--text, #EDEDED) 32%, transparent);
+}
+input[type="checkbox"].wd-switch:checked {
+  background-color: var(--accent, #8A8A96);
+  border-color: var(--accent, #8A8A96);
+  background-position: 17px center;
+}
+input[type="checkbox"].wd-switch:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #8A8A96) 22%, transparent);
+}
+
+/* ── 滑杆 ── */
+input[type="range"].wd-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  accent-color: transparent;
+  cursor: pointer;
+}
+input[type="range"].wd-range::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--accent, #8A8A96) 0%,
+    var(--accent, #8A8A96) var(--wd-fill, 0%),
+    color-mix(in srgb, var(--text, #EDEDED) 16%, transparent) var(--wd-fill, 0%),
+    color-mix(in srgb, var(--text, #EDEDED) 16%, transparent) 100%
+  );
+}
+input[type="range"].wd-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: #fff;
+  border: 1px solid color-mix(in srgb, var(--text, #EDEDED) 22%, transparent);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .28);
+  transition: box-shadow .15s ease;
+}
+input[type="range"].wd-range:hover::-webkit-slider-thumb {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .28), 0 0 0 3px color-mix(in srgb, var(--accent, #8A8A96) 16%, transparent);
+}
+input[type="range"].wd-range:focus-visible { outline: none; }
+input[type="range"].wd-range:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .28), 0 0 0 3px color-mix(in srgb, var(--accent, #8A8A96) 26%, transparent);
+}
+
+/* ── 取色器 ── */
+input[type="color"].wd-color-native {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.wd-color-trigger {
+  display: inline-block;
+  padding: 0;
+  cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--text, #EDEDED) 18%, transparent);
+  border-radius: 8px;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.field-color .wd-color-trigger { width: 48px; height: 32px; }
+.ansi-cell .wd-color-trigger { width: 100%; height: 22px; border-radius: 6px; }
+.wd-color-trigger:hover { border-color: color-mix(in srgb, var(--text, #EDEDED) 40%, transparent); }
+.wd-color-trigger:focus-visible {
+  outline: none;
+  border-color: var(--accent, #8A8A96);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #8A8A96) 22%, transparent);
+}
+.wd-color-trigger[aria-expanded="true"] {
+  border-color: var(--accent, #8A8A96);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #8A8A96) 22%, transparent);
+}
+
+.wd-picker {
+  position: fixed;
+  z-index: 2700;
+  box-sizing: border-box;
+  width: 224px;
+  padding: 10px;
+  border: 1px solid color-mix(in srgb, var(--text, #EDEDED) 16%, transparent);
+  border-radius: 10px;
+  background: var(--bg, #141313);
+  color: var(--text, #EDEDED);
+  box-shadow: 0 10px 26px color-mix(in srgb, #000 22%, transparent), 0 2px 8px color-mix(in srgb, #000 12%, transparent);
+  opacity: 0;
+  transform: scale(.97) translateY(-4px);
+  transform-origin: top left;
+  transition: opacity .12s ease, transform .12s ease;
+  pointer-events: none;
+}
+.wd-picker.open { opacity: 1; transform: scale(1) translateY(0); pointer-events: auto; }
+
+.wd-picker-main { display: flex; gap: 8px; }
+.wd-picker-sv {
+  position: relative;
+  flex: 1 1 auto;
+  height: 140px;
+  border-radius: 6px;
+  cursor: crosshair;
+  touch-action: none;
+  outline: none;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text, #EDEDED) 12%, transparent);
+  background-image:
+    linear-gradient(to top, #000, transparent),
+    linear-gradient(to right, #fff, transparent);
+}
+.wd-picker-hue {
+  position: relative;
+  flex: 0 0 14px;
+  height: 140px;
+  border-radius: 7px;
+  cursor: pointer;
+  touch-action: none;
+  outline: none;
+  background: linear-gradient(
+    to bottom,
+    #f00 0%, #ff0 16.66%, #0f0 33.33%, #0ff 50%,
+    #00f 66.66%, #f0f 83.33%, #f00 100%
+  );
+}
+.wd-picker-sv:focus-visible,
+.wd-picker-hue:focus-visible {
+  outline: 2px solid var(--accent, #8A8A96);
+  outline-offset: 2px;
+}
+.wd-picker-sv-thumb {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .35);
+  pointer-events: none;
+}
+.wd-picker-hue-thumb {
+  position: absolute;
+  left: -2px;
+  right: -2px;
+  height: 8px;
+  margin-top: -4px;
+  border-radius: 4px;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .35);
+  pointer-events: none;
+}
+
+.wd-picker-hex {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  margin-top: 10px;
+  padding: 6px 9px;
+  border: 1px solid color-mix(in srgb, var(--text, #EDEDED) 16%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text, #EDEDED) 4%, transparent);
+  color: var(--text, #EDEDED);
+  font: 12px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace;
+  letter-spacing: .02em;
+  outline: none;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.wd-picker-hex:focus {
+  border-color: var(--accent, #8A8A96);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #8A8A96) 22%, transparent);
+}
+
+.wd-picker-presets {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 5px;
+  margin-top: 10px;
+}
+.wd-picker-preset {
+  height: 20px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--text, #EDEDED) 18%, transparent);
+  border-radius: 5px;
+  cursor: pointer;
+}
+.wd-picker-preset:hover { border-color: var(--text, #EDEDED); }
+.wd-picker-preset:focus-visible { outline: 2px solid var(--accent, #8A8A96); outline-offset: 1px; }
+
+/* ── 文本输入与搜索框外观 ── */
+.search {
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  border: 1px solid color-mix(in srgb, var(--text, #EDEDED) 16%, transparent);
+  background: color-mix(in srgb, var(--text, #EDEDED) 4%, transparent);
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.search:hover { border-color: color-mix(in srgb, var(--text, #EDEDED) 28%, transparent); }
+.search:focus {
+  outline: none;
+  border-color: var(--accent, #8A8A96);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #8A8A96) 22%, transparent);
+}
+
+.field input:not([type]) {
+  padding: 8px 11px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  border: 1px solid color-mix(in srgb, var(--text, #EDEDED) 16%, transparent);
+  background: color-mix(in srgb, var(--text, #EDEDED) 4%, transparent);
+  color: var(--text, #EDEDED);
+  outline: none;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.field input:not([type])::placeholder {
+  color: color-mix(in srgb, var(--text, #EDEDED) 38%, transparent);
+}
+.field input:not([type]):hover {
+  border-color: color-mix(in srgb, var(--text, #EDEDED) 28%, transparent);
+}
+.field input:not([type]):focus {
+  border-color: var(--accent, #8A8A96);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #8A8A96) 22%, transparent);
+}

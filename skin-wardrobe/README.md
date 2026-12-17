@@ -41,6 +41,12 @@ The starter tool uses the declared name, without an automatic host prefix. The m
 
 The full contract is in `APPS.md` / `APPS_EN.md`.
 
+## 启用 / 停用：优先走宿主用户自定义主题
+
+- 纯配色皮肤包（v2 单套 / v3 双套，词表内 61 个变量、无背景图）启用/停用/应用优先使用宿主 `hana.themes.custom` 通道，主题存进宿主自己的用户主题库；双套会建暗色/亮色两条，按当前外观应用对应那条。
+- 宿主用户主题是纯配色、不透明的闭合词表：衣橱包里的背景图、材质层、取景框不进自定义主题；带背景图或出现词表外变量的包自动退回旧通道（生成主题文件 + 改宿主注册表，Hana 更新后需重新执行待办）。
+- 宿主自建主题 id 映射存放在 app-data 的 `skin-wardrobe/host-links.json`（不再是宿主安装目录里的皮肤主题）。
+
 ## 跨 App 通道与导出接口（自有契约）
 
 ### 应用主题：`app:skin-wardrobe/apply-theme`（总线服务）
