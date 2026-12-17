@@ -24,6 +24,11 @@ html, body {
   color: var(--text, #EDEDED);
   font: 400 13px/1.5 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
   overflow: hidden;
+  /* 滚动条写在这里靠继承铺给所有滚动层（皮肤墙、工作台、Evergarden 列表）。
+     只写 scrollbar-width 不够：Chromium 会保留系统那套带上下箭头的浅灰槽，
+     必须同时给 scrollbar-color 才会换成无箭头、圆角滑块的简化样式。 */
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text, #EDEDED) 22%, transparent) transparent;
 }
 
 .wardrobe {

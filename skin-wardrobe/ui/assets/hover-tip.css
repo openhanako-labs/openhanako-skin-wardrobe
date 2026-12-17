@@ -1,0 +1,36 @@
+/* 自绘悬停提示（hover-tip.mjs）：替代浏览器原生 title。
+   节点由脚本挂 document.body，position: fixed；卡片底色、细边框、无发辉、无箭头。 */
+.wd-hovertip {
+  position: fixed;
+  z-index: 2800;
+  box-sizing: border-box;
+  max-width: 300px;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--text, #EDEDED) 16%, transparent);
+  border-radius: 7px;
+  background: var(--bg-card, var(--bg, #141313));
+  color: var(--text, #EDEDED);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .38);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity .12s ease, visibility 0s linear .12s;
+}
+.wd-hovertip.is-in {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity .12s ease, visibility 0s;
+}
+.wd-hovertip-line { color: var(--text, #EDEDED); }
+.wd-hovertip-line + .wd-hovertip-line {
+  margin-top: 2px;
+  color: color-mix(in srgb, var(--text, #EDEDED) 78%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wd-hovertip { transition: none; }
+  .wd-hovertip.is-in { transition: none; }
+}

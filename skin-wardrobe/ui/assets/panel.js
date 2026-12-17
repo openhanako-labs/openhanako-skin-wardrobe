@@ -1,5 +1,6 @@
 import { hana } from './sdk.js';
 import { enhanceSelects, enhanceRanges, enhanceColors, closeAllPickers } from './controls.mjs';
+import { installTitleTips } from './hover-tip.mjs';
 import {
   BASE_COLORS, PRESETS, hex2rgb, toHex, shade, luminance, deriveColors,
   SCHEMA_V3, IMG_MAX_BYTES, PACK_MAX_BYTES, ANIMATED_EXT, VIDEO_EXT,
@@ -75,7 +76,7 @@ function applyUiMode(mode) {
   if (!uiPinned) uiWriteStored(mode);
   if (uiThemeBtn) {
     const label = '界面主题：' + UI_LABEL[mode];
-    uiThemeBtn.title = label;
+    uiThemeBtn.setAttribute('data-tip', label);
     uiThemeBtn.setAttribute('aria-label', label);
   }
   uiMode = mode;
@@ -87,6 +88,7 @@ applyUiMode(uiMode);
 enhanceSelects(document);
 enhanceRanges(document);
 enhanceColors(document);
+installTitleTips();
 
 if (uiThemeBtn) {
   uiThemeBtn.addEventListener('click', () => {
@@ -259,7 +261,7 @@ function card(s) {
 
   const star = document.createElement('button');
   star.className = 'star' + (s.favorite ? ' is-on' : '');
-  star.title = s.favorite ? '取消收藏' : '收藏置顶';
+  star.setAttribute('data-tip', s.favorite ? '取消收藏' : '收藏置顶');
   star.textContent = s.favorite ? '★' : '☆';
   star.addEventListener('click', () => toggleFavorite(s, star));
   cover.appendChild(star);
@@ -277,7 +279,7 @@ function card(s) {
   const name = document.createElement('div');
   name.className = 'name';
   name.textContent = displayName(s);
-  name.title = s.packId;
+  name.setAttribute('data-tip', s.packId);
   body.appendChild(name);
 
   const tags = document.createElement('div');
@@ -304,7 +306,7 @@ function card(s) {
   opBtn.textContent = st.label;
   // 宿主真值优先：只要不是从账本猜出来的 pending，都可点。
   opBtn.disabled = (st.kind === 'pending' && s.hostInstalled == null) || state.inflight.has(s.packId);
-  opBtn.title = st.kind === 'on' ? '从宿主移除这个主题' : '提交启用请求，等 agent 执行';
+  opBtn.setAttribute('data-tip', st.kind === 'on' ? '从宿主移除这个主题' : '提交启用请求，等 agent 执行');
   opBtn.addEventListener('click', () => requestOp(s, st.kind === 'on' ? 'disable' : 'enable', opBtn));
   actions.appendChild(opBtn);
 
@@ -725,7 +727,8 @@ function renderLivePreview() {
     const hx = dot.querySelector('.lp-dot-hex');
     if (sw) sw.style.backgroundColor = val;
     if (hx) hx.textContent = String(val).toLowerCase();
-    dot.title = ((dot.dataset.label || '') + ' ' + String(val).toLowerCase()).trim();
+    const tipText = ((dot.dataset.label || '') + ' ' + String(val).toLowerCase()).trim();
+    if (dot.getAttribute('data-tip') !== tipText) dot.setAttribute('data-tip', tipText);
   }
   if (lp.title) lp.title.textContent = light ? '亮色套' : '暗色套';
   if (lp.status) {
@@ -1169,7 +1172,7 @@ function buildAnsiGrid() {
     ansiValues[n] = String(BASE_COLORS['--term-ansi-' + n] || '#888888').slice(0, 7);
     const wrap = document.createElement('label');
     wrap.className = 'ansi-cell';
-    wrap.title = '--term-ansi-' + n;
+    wrap.setAttribute('data-tip', '--term-ansi-' + n);
     const input = document.createElement('input');
     input.type = 'color';
     input.value = ansiValues[n];

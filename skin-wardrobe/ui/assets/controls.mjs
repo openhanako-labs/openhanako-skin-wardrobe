@@ -126,7 +126,8 @@ function mountSelect(select) {
       if (o.value === select.value) { text = o.textContent; break; }
     }
     labelEl.textContent = text;
-    trigger.title = text;
+    if (text) trigger.setAttribute('data-tip', text);
+    else trigger.removeAttribute('data-tip');
   }
 
   function ensurePanel() {
@@ -546,7 +547,7 @@ function ensurePicker() {
     b.type = 'button';
     b.className = 'wd-picker-preset';
     b.style.backgroundColor = c;
-    b.title = c;
+    b.setAttribute('data-tip', c);
     b.setAttribute('aria-label', '使用颜色 ' + c);
     b.addEventListener('click', () => applyHex(c));
     presets.appendChild(b);
@@ -664,14 +665,14 @@ function mountColor(input) {
 
   const wrap = typeof input.closest === 'function' ? input.closest('label') : null;
   const labelText = ((wrap && wrap.textContent) || '').replace(/\s+/g, ' ').trim();
-  const titleText = (wrap && wrap.title) || input.title || '';
+  const titleText = (wrap && (wrap.getAttribute('data-tip') || wrap.title)) || input.title || '';
   const trigger = doc.createElement('button');
   trigger.type = 'button';
   trigger.className = 'wd-color-trigger';
   trigger.setAttribute('aria-haspopup', 'dialog');
   trigger.setAttribute('aria-expanded', 'false');
   trigger.setAttribute('aria-label', titleText || labelText || '选择颜色');
-  trigger.title = titleText || labelText || '选择颜色';
+  trigger.setAttribute('data-tip', titleText || labelText || '选择颜色');
 
   const syncSwatch = () => {
     trigger.style.backgroundColor = normalizeHex(input.value) || '#000000';
