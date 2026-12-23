@@ -117,15 +117,17 @@ function unmirrorFromApps(themeId) {
   return removed;
 }
 
-/* ── 直接应用模式：node wardrobe-exec.mjs apply --theme <id> ──
-   跨 App 通道（app:skin-wardrobe/apply-theme）与 agent 工具共用。
-   只切换宿主偏好的 appearance.theme，不碰注册表、不碰待办。
-   前提：主题必须在宿主注册表里（内置或已由执行器启用）。
-   生效时机：重启 Hana（渲染器启动时读偏好）。 */
-if (process.argv[2] === 'apply') {
-  const themeId = String(process.argv[4] || '');
-  if (process.argv[3] !== '--theme' || !/^[A-Za-z0-9_.-]+$/.test(themeId)) {
-    console.error('用法: wardrobe-exec.mjs apply --theme <已注册的主题id>');
+/* ── 直接应用模式：兼容两种调用形式 ──
+     apply --theme <id> --hana-home <home>
+     --hana-home <home> apply --theme <id>
+   历史 bug：旧实现只看 argv[2]，而入口（index.js runApplyTheme）实际把
+   --hana-home 放在最前，于是 apply 分支永远进不来。现改为按 token 识别。 */
+const APPLY_CMD = process.argv.slice(2).includes('apply');
+if (APPLY_CMD) {
+  const themeFlagAt = process.argv.indexOf('--theme');
+  const themeId = String(themeFlagAt >= 0 ? (process.argv[themeFlagAt + 1] || '') : '');
+  if (themeFlagAt < 0 || !/^[A-Za-z0-9_.-]+$/.test(themeId)) {
+    console.error('用法: wardrobe-exec.mjs apply --theme <已注册的主题id> [--hana-home <path>]');
     process.exit(2);
   }
   const listed = registryOps(['list']).split(/\r?\n/).flatMap((l) => l.split(/,\s*/)).map((s) => s.trim());
@@ -627,6 +629,8 @@ if (process.argv.includes('heal')) {
   result.wanted = wantedPacks.map((w) => ({ packId: w.pack.packId, ids: w.ids.slice() }));
 
   // 3) 幂等补装（只动缺的包；enablePack 内部 registry-ops add 会跳过已存在条目）
+  //    动宿主注册表前先备份三处文件（与主 apply 流程同一条纪律）
+  if (APPLY && needHeal.length) backupRegistries();
   if (APPLY && needHeal.length) {
     for (const { pack } of needHeal) {
       try {
