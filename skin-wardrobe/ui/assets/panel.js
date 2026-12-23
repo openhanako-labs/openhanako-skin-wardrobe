@@ -121,6 +121,8 @@ try {
 const state = {
   skins: [],
   pending: [],
+  /** 待办账本的乐观锁版本（GET /pending 返回）；提交时带回去，被别处改过就 409 */
+  pendingRevision: null,
   query: '',
   group: '',
   onlyFav: false,
@@ -566,11 +568,21 @@ async function requestOp(s, op, btn) {
   state.inflight.add(s.packId);
   try {
     const themeId = 'hana-' + s.packId;
-    await api('POST', '/pending', { op, packId: s.packId, themeId });
-    state.pending = (await api('GET', '/pending')).pending || [];
+    // 带上读到的 revision：账本被别处（agent / 另一面板）改过就 409，不覆盖别人的改动
+    await api('POST', '/pending', { op, packId: s.packId, themeId, expectedRevision: state.pendingRevision });
+    const p = await api('GET', '/pending');
+    state.pending = p.pending || [];
+    state.pendingRevision = p.revision || null;
     render();
     return await applyPending(null);
   } catch (e) {
+    // 失败（包括 409：队列被别处改过）：拉一次最新账本再展示，避免用旧 revision 连撞
+    try {
+      const p = await api('GET', '/pending');
+      state.pending = p.pending || [];
+      state.pendingRevision = p.revision || null;
+      render();
+    } catch (_) { /* 拉不到就维持现状 */ }
     setStatus('提交失败：' + e.message, 'error');
     btn.disabled = false;
     btn.textContent = op === 'enable' ? '启用' : '停用';
@@ -586,7 +598,9 @@ async function applyPending(btn) {
   setStatus('正在写入宿主（生成 CSS + 改注册表）…');
   try {
     const r = await api('POST', '/execute');
-    state.pending = (await api('GET', '/pending')).pending || [];
+    const p = await api('GET', '/pending');
+    state.pending = p.pending || [];
+    state.pendingRevision = p.revision || null;
     if (r && r.ok) {
       setStatus('已应用 · 重启 Hana 后生效');
     } else {
@@ -977,6 +991,7 @@ async function loadLibrary() {
   ]);
   state.skins = skinsRes.skins || [];
   state.pending = pendingRes.pending || [];
+  state.pendingRevision = pendingRes.revision || null;
   state.hostLinks = (linksRes && linksRes.ok && linksRes.links
     && typeof linksRes.links === 'object' && !Array.isArray(linksRes.links)) ? linksRes.links : {};
   if (hostList) {

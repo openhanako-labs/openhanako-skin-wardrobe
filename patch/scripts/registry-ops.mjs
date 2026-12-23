@@ -13,9 +13,9 @@
  *   node registry-ops.mjs remove --id hana-luna [--apply]
  *   node registry-ops.mjs add --id hana-luna --spec '{"cssPath":"themes/x.css",...}' [--apply]
  */
-import { readFileSync, writeFileSync, readdirSync, unlinkSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync, unlinkSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 
 // 2026-12-08：同 wardrobe-exec.mjs，宿主 home 已迁，支持 --hana-home / HANA_HOME。
@@ -47,10 +47,15 @@ function registryTargets() {
  *  这是补「逐字节还原」测试的盲区：自洽不等于正确。
  *  历史上就是因为插入点算错、只数了条目数，把压缩 bundle 写坏导致宿主起不来。 */
 function syntaxOk(text) {
-  const tmp = join(tmpdir(), 'reg-' + Date.now() + '-' + Math.random().toString(36).slice(2) + '.mjs');
+  // 临时文件写到 app-data 下（已在执行器授权根内），不再用系统 tmpdir：
+  // 权限模型下子进程只能碰显式授权的目录，少一个全局可写点。
+  const tmpDir = join(HANA, 'app-data', 'skin-wardrobe', 'tmp');
+  const tmp = join(tmpDir, 'reg-' + Date.now() + '-' + Math.random().toString(36).slice(2) + '.mjs');
   try {
+    mkdirSync(tmpDir, { recursive: true });
     writeFileSync(tmp, text, 'utf8');
-    const perm = process.permission ? ['--allow-fs-read=*'] : [];
+    // 语法闸只要读这一个临时文件；带 --permission 显式声明，不靠继承父进程的通配。
+    const perm = process.permission ? ['--permission', `--allow-fs-read=${tmp}`] : [];
     const r = spawnSync(process.execPath, [...perm, '--check', tmp], { encoding: 'utf8' });
     return { ok: r.status === 0, err: (r.stderr || '').split('\n').slice(0, 5).join('\n') };
   } catch (e) {

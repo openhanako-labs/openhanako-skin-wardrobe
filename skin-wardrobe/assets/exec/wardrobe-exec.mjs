@@ -13,11 +13,12 @@
  *   node patch/scripts/wardrobe-exec.mjs            干跑，只报告
  *   node patch/scripts/wardrobe-exec.mjs --apply    真执行
  */
-import { readFileSync, writeFileSync, existsSync, copyFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
-import { join, basename, dirname } from 'node:path';
+import { readFileSync, writeFileSync, existsSync, copyFileSync, mkdirSync, readdirSync, rmSync, renameSync, realpathSync } from 'node:fs';
+import { join, basename, dirname, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createHash, randomUUID } from 'node:crypto';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // 宿主 home 定位顺序（2026-12-08：Hana 支持 HANA_HOME 迁移，home 不再固定是 ~/.hanako）：
@@ -57,6 +58,37 @@ const APPLY = process.argv.includes('--apply');
 const target = JSON.parse(readFileSync(join(HANA, 'artifacts', 'desktop-target.json'), 'utf8')).current;
 const THEMES_DIR = join(target.renderer.versionDir, 'themes');
 
+/* ── 子进程权限根（照 hanako-xiaozhuangxia lib/exec.js）──
+   宿主用 --permission 起 App，App 再用 --permission 起我们；子进程要把需要的
+   范围显式声明（不能再用 * 通配）。Windows 上 HANA_HOME 常是 junction ——
+   权限模型按真实路径算，只给 junction 原串会 ERR_ACCESS_DENIED（连脚本都读不到），
+   所以每个根都「原路径 + realpath.native 真实路径」双给。
+   写：只到宿主 home（自动含 app-data）；读：再补执行器自身目录（模板/registry-ops 在那儿）。 */
+function addRoot(set, p) {
+  if (!p) return;
+  set.add(p);
+  try {
+    const real = realpathSync.native(p);
+    if (real) set.add(real);
+  } catch { /* 解析不了就只留原路径 */ }
+}
+function execChildPerms(extraWrite = []) {
+  const read = new Set();
+  const write = new Set();
+  addRoot(write, HANA);
+  addRoot(write, join(homedir(), '.hanako'));
+  for (const r of write) read.add(r);
+  addRoot(read, HERE);
+  addRoot(read, resolve(HERE, '..'));
+  for (const w of extraWrite) addRoot(write, w);
+  return [
+    '--permission',
+    '--allow-child-process',
+    ...[...read].map((r) => `--allow-fs-read=${r}`),
+    ...[...write].map((r) => `--allow-fs-write=${r}`),
+  ];
+}
+
 /* 主题要写两份。
  *   主窗口：renderer 目录下的 themes/，直接引用文件。
  *   App   ：/api/apps/theme.css 只去 server 安装目录里的 desktop/dist-renderer/themes
@@ -77,15 +109,12 @@ function mirrorToApps(themeId, css) {
 }
 
 function unmirrorFromApps(themeId) {
-  const f = join(APP_THEMES_DIR, themeId + '.css');
-  try {
-    if (!existsSync(f)) return;
-    writeFileSync(f + '.disabled', readFileSync(f));
-    rmSync(f);
-    console.log(`   App 侧副本已撤 ${themeId}.css`);
-  } catch (e) {
-    console.log(`   App 侧副本撤销失败：${e.message}`);
+  let removed = 0;
+  for (const f of [join(APP_THEMES_DIR, themeId + '.css'), join(APP_THEMES_DIR, themeId + '.css.disabled')]) {
+    try { if (existsSync(f)) { rmSync(f, { force: true }); removed++; } } catch { /* 删不掉不阻塞主流程 */ }
   }
+  if (removed) console.log(`   App 侧副本已撤 ${themeId}（${removed} 个文件）`);
+  return removed;
 }
 
 /* ── 直接应用模式：node wardrobe-exec.mjs apply --theme <id> ──
@@ -137,7 +166,15 @@ function readPending() {
   try { return JSON.parse(readFileSync(PENDING, 'utf8')); } catch { return []; }
 }
 function writePending(list) {
-  writeFileSync(PENDING, JSON.stringify(list, null, 2), 'utf8');
+  // 原子写：先写同目录临时文件再 rename，避免面板/agent 并发读到半截 JSON 或互相覆盖留下半文件。
+  const tmp = PENDING + '.' + randomUUID() + '.tmp';
+  try {
+    writeFileSync(tmp, JSON.stringify(list, null, 2), 'utf8');
+    renameSync(tmp, PENDING);
+  } catch (e) {
+    try { rmSync(tmp, { force: true }); } catch { /* 清不掉算了 */ }
+    throw e;
+  }
 }
 
 /* ── 工具 ── */
@@ -297,14 +334,175 @@ function buildCss(pack, variant, appearance, suffix) {
   return lines.join('\n') + '\n';
 }
 
+/* ── 幂等 enable：把一个包写成宿主主题（单套一条 / 双套两条）──
+   待办里的启用分支与自愈模式共用这一份，避免两处逻辑漂。
+   registry-ops add 遇到已存在的 id 会跳过，CSS 重算后覆盖写，所以重跑安全（幂等）。 */
+function enablePack(pack, { apply, log = true } = {}) {
+  const theme = pack.theme || {};
+  const variants = Array.isArray(theme.variants) ? theme.variants : null;
+  const darkV = variants && variants.find((v) => v && v.appearance === 'dark');
+  const lightV = variants && variants.find((v) => v && v.appearance === 'light');
+  const isDual = !!(darkV && lightV);
+  const displayName = (pack.names && (pack.names.zh || pack.names.en)) || pack.packId;
+  const ids = [];
+
+  if (!isDual) {
+    // 老包 / 单套：完全走 v2 老路（spec §1），逐字节兼容、不产生带后缀 id
+    const appearance = theme.appearance === 'light' ? 'light' : 'dark';
+    const themeId = 'hana-' + pack.packId;
+    const cssOut = join(THEMES_DIR, themeId + '.css');
+    const css = buildCss(pack, { colors: theme.colors, background: theme.background, material: theme.material }, appearance, '');
+    if (log) console.log(`   生成 CSS ${themeId}.css（${(css.length / 1024).toFixed(0)} KB）`);
+    if (log) console.log(`   注册表插入 ${themeId}`);
+    if (apply) {
+      writeFileSync(cssOut, css, 'utf8');
+      mirrorToApps(themeId, css);
+      const spec = JSON.stringify({
+        cssPath: `themes/${themeId}.css`,
+        backgroundColor: bgHexOf(theme.colors),
+        appearance,
+        i18nName: displayName,
+        i18nMode: displayName + ' · 模式',
+      });
+      const r = registryOps(['add', '--id', themeId, '--spec', spec, '--apply']);
+      if (log) console.log('   ' + r.trim().split('\n').join('\n   '));
+    }
+    ids.push(themeId);
+  } else {
+    // 双套：暗 + 亮，各一份 CSS 与一条注册表条目（spec §1 / §3.1）
+    const order = [
+      { v: darkV, ap: 'dark' },
+      { v: lightV, ap: 'light' },
+    ];
+    for (const { v, ap } of order) {
+      const themeId = 'hana-' + pack.packId + '-' + ap;
+      const cssOut = join(THEMES_DIR, themeId + '.css');
+      const css = buildCss(pack, v, ap, '-' + ap);
+      if (log) console.log(`   生成 CSS ${themeId}.css（${(css.length / 1024).toFixed(0)} KB）`);
+      if (log) console.log(`   注册表插入 ${themeId}`);
+      if (apply) {
+        writeFileSync(cssOut, css, 'utf8');
+        mirrorToApps(themeId, css);
+        const spec = JSON.stringify({
+          cssPath: `themes/${themeId}.css`,
+          backgroundColor: bgHexOf(v.colors),
+          appearance: ap,
+          i18nName: displayName + ' · ' + (ap === 'dark' ? '暗色' : '亮色'),
+          i18nMode: displayName + ' · ' + (ap === 'dark' ? '暗色' : '亮色') + ' · 模式',
+        });
+        const r = registryOps(['add', '--id', themeId, '--spec', spec, '--apply']);
+        if (log) console.log('   ' + r.trim().split('\n').join('\n   '));
+      }
+      ids.push(themeId);
+    }
+
+    // 自适应策略（spec §3.4）：本版只做 manual。
+    // auto 指针已关闭 —— 宿主 server bundle 里是 `autoLightDefault: zYr`（变量间接引用），
+    // 朴素字符串替换只能改到 renderer 那一处，会造成「一半生效」的静默错。
+    if (log) {
+      const adaptive = theme.adaptive || {};
+      if (adaptive.mode === 'auto') {
+        console.log('   自适应：adaptive.mode=auto 本版不支持，按 manual 处理（只注册两条，不动宿主 auto 指针）');
+      } else {
+        console.log('   自适应 manual：仅注册两条，不动宿主 auto 指针');
+      }
+    }
+  }
+  return { ids, isDual };
+}
+
+/* ── 停用要撤干净 ──
+   注册表条目 + renderer themes CSS + App 侧 themes CSS 全部撤掉，
+   历史遗留的 .disabled 副本也一并清理，不留孤儿；逐项回报。 */
+function removeFileIfExists(f) {
+  try { if (existsSync(f)) { rmSync(f, { force: true }); return true; } } catch { /* 删不掉按失败报 */ }
+  return false;
+}
+function disablePack(item) {
+  const themeId = item.themeId || ('hana-' + item.packId);
+  if (!/^[A-Za-z0-9_.-]+$/.test(String(themeId || ''))) {
+    console.log('   跳过：themeId 含非法字符（只允许字母数字 _ . -）');
+    if (APPLY) { item.done = true; item.doneAt = new Date().toISOString(); item.result = 'skipped: unsafe themeId'; }
+    return;
+  }
+  const registered = readRegisteredIds();
+  // 双套包：enable 写的是 -dark/-light 两条，停用带无后缀 id 会漏摘。
+  // 以注册表 + 磁盘（含历史 .disabled）为存在性依据，三个候选 id 都查。
+  const candidates = [themeId, themeId + '-dark', themeId + '-light'];
+  const onDisk = (id) => existsSync(join(THEMES_DIR, id + '.css')) || existsSync(join(THEMES_DIR, id + '.css.disabled'))
+    || existsSync(join(APP_THEMES_DIR, id + '.css')) || existsSync(join(APP_THEMES_DIR, id + '.css.disabled'));
+  let ids = candidates.filter((id) => (registered && registered.has(id)) || onDisk(id));
+  if (!ids.length) ids = [themeId];
+  const report = [];
+  for (const id of ids) {
+    const cssOut = join(THEMES_DIR, id + '.css');
+    const cssDisabled = cssOut + '.disabled';
+    const appCss = join(APP_THEMES_DIR, id + '.css');
+    const appDisabled = appCss + '.disabled';
+    const hadRegistry = !!(registered && registered.has(id));
+    console.log(`   注册表移除 ${id}`);
+    if (!APPLY) {
+      report.push({ id, registry: hadRegistry ? 'in-registry' : 'absent', css: existsSync(cssOut) ? 'present' : 'absent' });
+      continue;
+    }
+    let regOk = true;
+    try {
+      const r = registryOps(['remove', '--id', id, '--apply']);
+      console.log('   ' + r.trim().split('\n').join('\n   '));
+    } catch (e) {
+      regOk = false;
+      console.log('   注册表移除失败：' + ((e && e.message) || e));
+    }
+    const removedCss = removeFileIfExists(cssOut);
+    const removedOrphan = removeFileIfExists(cssDisabled);
+    const removedAppCss = removeFileIfExists(appCss);
+    const removedAppOrphan = removeFileIfExists(appDisabled);
+    report.push({
+      id,
+      registry: hadRegistry ? (regOk ? 'removed' : 'failed') : 'absent',
+      css: removedCss ? 'removed' : (existsSync(cssOut) ? 'failed' : 'absent'),
+      orphan: removedOrphan ? 'removed' : 'absent',
+      app: (removedAppCss || removedAppOrphan) ? 'removed' : 'absent',
+    });
+    console.log(`     撤干净：CSS ${removedCss ? '已删' : '无'} · 遗留 .disabled ${removedOrphan ? '已删' : '无'} · App 侧 ${(removedAppCss + removedAppOrphan) ? '已删' : '无'}`);
+  }
+  if (APPLY) {
+    const failed = report.some((r) => r.registry === 'failed' || r.css === 'failed');
+    item.done = !failed;
+    item.doneAt = new Date().toISOString();
+    item.result = 'disabled ' + ids.join(' + ') + ' · ' + report.map((r) => `${r.id}[reg=${r.registry},css=${r.css}${r.orphan && r.orphan !== 'absent' ? ',orphan=' + r.orphan : ''}${r.app && r.app !== 'absent' ? ',app=' + r.app : ''}]`).join(' ');
+  }
+}
+
 /* ── 注册表操作：委托给 registry-ops.mjs ── */
 function registryOps(args) {
   if (!REGISTRY_OPS) throw new Error('找不到 registry-ops.mjs（repo 或 app 包布局都未命中）');
-  const perm = process.permission
-    ? ['--allow-fs-read=*', '--allow-fs-write=*', '--allow-child-process']
-    : [];
+  const perm = execChildPerms();
   const out = execFileSync(process.execPath, [...perm, REGISTRY_OPS, ...args, '--hana-home', HANA], { encoding: 'utf8' });
   return out;
+}
+
+/* 读三处注册表里现有的主题 id。返回 null = 读不到（调用方别当成「没装」）。 */
+function readRegisteredIds() {
+  try {
+    const out = registryOps(['list']);
+    const ids = new Set();
+    for (const line of out.split(/\r?\n/)) {
+      if (!/^\s/.test(line)) continue; // 只有缩进行才是 id 列表
+      for (const id of line.split(',').map((s) => s.trim())) if (id) ids.add(id);
+    }
+    return ids;
+  } catch { return null; }
+}
+
+/* 一个包在宿主里对应的主题 id（双套拆 -dark/-light，单套无后缀）。 */
+function themeIdsOf(pack) {
+  const theme = pack.theme || {};
+  const variants = Array.isArray(theme.variants) ? theme.variants : null;
+  const darkV = variants && variants.find((v) => v && v.appearance === 'dark');
+  const lightV = variants && variants.find((v) => v && v.appearance === 'light');
+  const isDual = !!(darkV && lightV);
+  return isDual ? ['hana-' + pack.packId + '-dark', 'hana-' + pack.packId + '-light'] : ['hana-' + pack.packId];
 }
 
 /* ── 真跑前先备份三处注册表（纪律：动宿主先备） ── */
@@ -346,7 +544,13 @@ function backupRegistries() {
      current  宿主偏好里当前主题 id
      appSide  App 侧那份副本的 id（给排错看） */
 if (process.argv.includes('report')) {
-  const out = { ok: true, themes: [], appSide: [], current: null };
+  const out = { ok: true, themes: [], appSide: [], current: null, rendererVersion: null, serverVersion: null, targetFingerprint: null };
+  try { out.rendererVersion = target.renderer.version || null; } catch { /* 缺字段不阻塞 */ }
+  try { out.serverVersion = target.server.version || null; } catch { /* 缺字段不阻塞 */ }
+  try {
+    const raw = readFileSync(join(HANA, 'artifacts', 'desktop-target.json'));
+    out.targetFingerprint = createHash('sha256').update(raw).digest('hex').slice(0, 16);
+  } catch { /* 读不到指纹就算了 */ }
   try {
     if (existsSync(THEMES_DIR)) {
       for (const n of readdirSync(THEMES_DIR)) if (n.endsWith('.css')) out.themes.push(n.slice(0, -4));
@@ -366,6 +570,79 @@ if (process.argv.includes('report')) {
   } catch { out.current = null; }
   console.log(JSON.stringify(out));
   process.exit(0);
+}
+
+/* ── 自愈模式：node wardrobe-exec.mjs heal [--apply] ──
+   Hana 升级会换掉 renderer 目录，我们写的 themes/*.css 与三处注册表条目会一起消失。
+   App 在启动 / 版本目录变化时调本模式：按 pending 账本推导「用户最后让它开着的包」，
+   对照宿主现状（renderer themes + server themes + 三处注册表），缺了就幂等补装。
+   闸门：app-data/skin-wardrobe/skin-state.json enabled=false 时一个字都不写，直接退出。 */
+if (process.argv.includes('heal')) {
+  const stateFile = join(APP_DATA, 'skin-state.json');
+  let enabled = true;
+  try { const st = JSON.parse(readFileSync(stateFile, 'utf8')); enabled = st.enabled !== false; } catch { enabled = true; }
+  const result = { ok: true, action: 'heal', paused: false, wanted: [], missing: [], healed: [], errors: [] };
+  if (!enabled) {
+    result.paused = true;
+    console.log(JSON.stringify(result));
+    process.exit(0);
+  }
+
+  // 1) 由账本推导每个包的最后状态：后出现的 enable/disable 覆盖前面的。
+  const ledger = readPending();
+  const lastOp = new Map();
+  for (const it of ledger) {
+    if (!it || typeof it.packId !== 'string' || !it.packId) continue;
+    if (it.op !== 'enable' && it.op !== 'disable') continue;
+    if (it.op === 'enable' && typeof it.result === 'string' && it.result.startsWith('skipped')) { lastOp.set(it.packId, 'disable'); continue; }
+    lastOp.set(it.packId, it.op);
+  }
+
+  // 2) 对照宿主现状。先看 CSS 是否在两处 themes；缺一处就已经注定要补，不再白读注册表。
+  const wantedPacks = [];
+  const needHeal = [];
+  for (const [packId, op] of lastOp) {
+    if (op !== 'enable') continue;
+    const skinFile = join(SKINS, packId, 'skin.json');
+    if (!existsSync(skinFile)) continue;
+    let pack;
+    try { pack = JSON.parse(readFileSync(skinFile, 'utf8')); } catch { continue; }
+    if (!/^[A-Za-z0-9_.-]+$/.test(String(pack.packId || ''))) continue;
+    const ids = themeIdsOf(pack);
+    const cssMissing = ids.filter((id) => !existsSync(join(THEMES_DIR, id + '.css')) || !existsSync(join(APP_THEMES_DIR, id + '.css')));
+    wantedPacks.push({ pack, ids, cssMissing });
+    if (cssMissing.length) { needHeal.push({ pack, ids }); result.missing.push({ packId, missing: cssMissing }); }
+  }
+  if (wantedPacks.some((w) => !w.cssMissing.length)) {
+    // CSS 都在，还要核注册表真值（可能只丢了注册条目）
+    const registered = readRegisteredIds();
+    if (registered) {
+      for (const w of wantedPacks) {
+        if (w.cssMissing.length) continue;
+        const regMissing = w.ids.filter((id) => !registered.has(id));
+        if (regMissing.length) { needHeal.push({ pack: w.pack, ids: w.ids }); result.missing.push({ packId: w.pack.packId, missing: regMissing }); }
+      }
+    }
+  }
+  result.wanted = wantedPacks.map((w) => ({ packId: w.pack.packId, ids: w.ids.slice() }));
+
+  // 3) 幂等补装（只动缺的包；enablePack 内部 registry-ops add 会跳过已存在条目）
+  if (APPLY && needHeal.length) {
+    for (const { pack } of needHeal) {
+      try {
+        console.log('[heal] ' + pack.packId + '：缺失，重跑幂等 enable');
+        const out = enablePack(pack, { apply: true, log: false });
+        result.healed.push({ packId: pack.packId, ids: out.ids });
+        console.log('[heal] 已补装 ' + pack.packId + '（' + out.ids.join(' + ') + '）');
+      } catch (e) {
+        result.errors.push({ packId: pack.packId, error: String((e && e.message) || e) });
+        console.log('[heal] 补装失败 ' + pack.packId + '：' + ((e && e.message) || e));
+      }
+    }
+  }
+  result.ok = result.errors.length === 0;
+  console.log(JSON.stringify(result));
+  process.exit(result.ok ? 0 : 1);
 }
 
 /* ── 主流程 ──
@@ -406,107 +683,14 @@ for (const item of open) {
         if (APPLY) { item.done = true; item.doneAt = new Date().toISOString(); item.result = 'skipped: unsafe packId'; }
         continue;
       }
-      const theme = pack.theme || {};
-      const variants = Array.isArray(theme.variants) ? theme.variants : null;
-      const darkV = variants && variants.find((v) => v && v.appearance === 'dark');
-      const lightV = variants && variants.find((v) => v && v.appearance === 'light');
-      const isDual = !!(darkV && lightV);
-      const displayName = (pack.names && (pack.names.zh || pack.names.en)) || pack.packId;
-
-      if (!isDual) {
-        // 老包 / 单套：完全走 v2 老路（spec §1），逐字节兼容、不产生带后缀 id
-        const appearance = theme.appearance === 'light' ? 'light' : 'dark';
-        const themeId = 'hana-' + pack.packId;
-        const cssOut = join(THEMES_DIR, themeId + '.css');
-        const css = buildCss(pack, { colors: theme.colors, background: theme.background, material: theme.material }, appearance, '');
-        console.log(`   生成 CSS ${themeId}.css（${(css.length / 1024).toFixed(0)} KB）`);
-        console.log(`   注册表插入 ${themeId}`);
-        if (APPLY) {
-          writeFileSync(cssOut, css, 'utf8');
-          mirrorToApps(themeId, css);
-          const spec = JSON.stringify({
-            cssPath: `themes/${themeId}.css`,
-            backgroundColor: bgHexOf(theme.colors),
-            appearance,
-            i18nName: displayName,
-            i18nMode: displayName + ' · 模式',
-          });
-          const r = registryOps(['add', '--id', themeId, '--spec', spec, '--apply']);
-          console.log('   ' + r.trim().split('\n').join('\n   '));
-          item.done = true;
-          item.doneAt = new Date().toISOString();
-          item.result = 'enabled ' + themeId;
-        }
-      } else {
-        // 双套：暗 + 亮，各一份 CSS 与一条注册表条目（spec §1 / §3.1）
-        const order = [
-          { v: darkV, ap: 'dark' },
-          { v: lightV, ap: 'light' },
-        ];
-        for (const { v, ap } of order) {
-          const themeId = 'hana-' + pack.packId + '-' + ap;
-          const cssOut = join(THEMES_DIR, themeId + '.css');
-          const css = buildCss(pack, v, ap, '-' + ap);
-          console.log(`   生成 CSS ${themeId}.css（${(css.length / 1024).toFixed(0)} KB）`);
-          console.log(`   注册表插入 ${themeId}`);
-          if (APPLY) {
-            writeFileSync(cssOut, css, 'utf8');
-            mirrorToApps(themeId, css);
-            const bgHex6 = bgHexOf(v.colors);
-            const spec = JSON.stringify({
-              cssPath: `themes/${themeId}.css`,
-              backgroundColor: bgHex6,
-              appearance: ap,
-              i18nName: displayName + ' · ' + (ap === 'dark' ? '暗色' : '亮色'),
-              i18nMode: displayName + ' · ' + (ap === 'dark' ? '暗色' : '亮色') + ' · 模式',
-            });
-            const r = registryOps(['add', '--id', themeId, '--spec', spec, '--apply']);
-            console.log('   ' + r.trim().split('\n').join('\n   '));
-          }
-        }
-
-        // 自适应策略（spec §3.4）：本版只做 manual。
-        // auto 指针已关闭 —— 宿主 server bundle 里是 `autoLightDefault: zYr`（变量间接引用），
-        // 朴素字符串替换只能改到 renderer 那一处，会造成「一半生效」的静默错。
-        const adaptive = theme.adaptive || {};
-        if (adaptive.mode === 'auto') {
-          console.log('   自适应：adaptive.mode=auto 本版不支持，按 manual 处理（只注册两条，不动宿主 auto 指针）');
-        } else {
-          console.log('   自适应 manual：仅注册两条，不动宿主 auto 指针');
-        }
-        if (APPLY) {
-          item.done = true;
-          item.doneAt = new Date().toISOString();
-          item.result = 'enabled dual ' + pack.packId;
-        }
-      }
-    } else if (item.op === 'disable') {
-      const themeId = item.themeId || ('hana-' + item.packId);
-      if (!/^[A-Za-z0-9_.-]+$/.test(String(themeId || ''))) {
-        console.log('   跳过：themeId 含非法字符（只允许字母数字 _ . -）');
-        if (APPLY) { item.done = true; item.doneAt = new Date().toISOString(); item.result = 'skipped: unsafe themeId'; }
-        continue;
-      }
-      // 双套包：enable 写的是 -dark/-light 两条，停用带无后缀 id 会去摘不存在的条目（BUG：双生·极光删不掉的根因）。
-      // 存在性判定：THEMES_DIR 里若有 -dark/-light CSS，就把它们当真实 id 一并摘。
-      const dualIds = [themeId + '-dark', themeId + '-light']
-        .filter((id) => existsSync(join(THEMES_DIR, id + '.css')));
-      const idsToRemove = dualIds.length ? dualIds : [themeId];
-      for (const id of idsToRemove) {
-        const cssOut = join(THEMES_DIR, id + '.css');
-        console.log(`   注册表移除 ${id}`);
-        if (APPLY) {
-          const r = registryOps(['remove', '--id', id, '--apply']);
-          console.log('   ' + r.trim().split('\n').join('\n   '));
-          if (existsSync(cssOut)) { writeFileSync(cssOut + '.disabled', readFileSync(cssOut)); }
-          unmirrorFromApps(id);
-        }
-      }
+      const { ids, isDual } = enablePack(pack, { apply: APPLY, log: true });
       if (APPLY) {
         item.done = true;
         item.doneAt = new Date().toISOString();
-        item.result = 'disabled ' + idsToRemove.join(' + ');
+        item.result = isDual ? ('enabled dual ' + pack.packId) : ('enabled ' + ids[0]);
       }
+    } else if (item.op === 'disable') {
+      disablePack(item);
     } else {
       console.log('   未知 op：' + item.op);
     }
@@ -517,10 +701,22 @@ for (const item of open) {
 }
 
 if (APPLY) {
-  const doneCount = pending.filter((x) => x.done).length;
-  writePending(pending);
-  console.log(`账本已写：${doneCount}/${pending.length} 条完成。`);
-  if (pending.some((x) => !x.done)) console.log('仍有未完成条目（见上方失败原因）。');
+  // 合并回写：执行期间 App/agent 可能又追加或删了条目。重读最新账本，
+  // 只把本次标好 done 的既有条目按 id 落回去；新条目原样保留，被删的保持被删。
+  const latest = readPending();
+  const mineById = new Map(pending.map((x) => [x.id, x]));
+  let mergedDone = 0;
+  for (const it of latest) {
+    const mine = mineById.get(it.id);
+    if (mine && mine.done && !it.done) {
+      it.done = true; it.doneAt = mine.doneAt; it.result = mine.result;
+      mergedDone++;
+    }
+  }
+  writePending(latest);
+  const doneCount = latest.filter((x) => x.done).length;
+  console.log(`账本已写：${doneCount}/${latest.length} 条完成（本次落账 ${mergedDone} 条）。`);
+  if (latest.some((x) => !x.done)) console.log('仍有未完成条目（见上方失败原因）。');
   console.log('需要重启 Hana 主题才会出现在设置里。');
 } else {
   console.log('（干跑结束，未改动任何文件）');

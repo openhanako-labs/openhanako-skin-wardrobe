@@ -20,10 +20,12 @@
  */
 import { defineApp } from './sdk/app-contract/server-client.js';
 import { buildThemeInventory } from './assets/lib/inventory.js';
-import { readFileSync, writeFileSync, mkdirSync, readdirSync, existsSync, rmSync, statSync, appendFileSync, renameSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, readdirSync, existsSync, rmSync, statSync, appendFileSync, renameSync, realpathSync } from 'node:fs';
 import { execFileSync, execFile } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { homedir } from 'node:os';
+import { createHash, randomUUID } from 'node:crypto';
 
 const APP_ROOT = dirname(fileURLToPath(import.meta.url));
 
@@ -36,6 +38,35 @@ export default defineApp(async (sdk) => {
   const hostLinksPath = join(dataDir, 'host-links.json');
 
   mkdirSync(skinsDir, { recursive: true });
+
+  /* ── 子进程权限根：从通配收窄到宿主 home（照 hanako-xiaozhuangxia lib/exec.js）──
+     宿主用 --permission 起 App；App spawn 的子进程自己也要显式声明需要的范围。
+     Windows 上 HANA_HOME 常是 junction —— 权限模型按真实路径算，只给 junction
+     原串会 ERR_ACCESS_DENIED（连执行器脚本都读不到），所以每个根都原路径 + realpath.native 双给。
+     写：只到宿主 home（自动含 app-data）；读：再补 App 自身目录（执行器/模板在那儿）。 */
+  function addRoot(set, p) {
+    if (!p) return;
+    set.add(p);
+    try {
+      const real = realpathSync.native(p);
+      if (real) set.add(real);
+    } catch { /* 解析不了就只留原路径 */ }
+  }
+  function execChildPerms(script) {
+    const read = new Set();
+    const write = new Set();
+    addRoot(write, join(dataDir, '..', '..'));
+    addRoot(write, join(homedir(), '.hanako'));
+    for (const r of write) read.add(r);
+    addRoot(read, APP_ROOT);
+    if (script) addRoot(read, dirname(script));
+    return [
+      '--permission',
+      '--allow-child-process',
+      ...[...read].map((r) => `--allow-fs-read=${r}`),
+      ...[...write].map((r) => `--allow-fs-write=${r}`),
+    ];
+  }
 
   /* ── 执行器：把待办队列真正写进宿主 ──
      App 进程受 Node Permission Model 限制，默认不能 spawn；manifest 声明
@@ -78,10 +109,8 @@ export default defineApp(async (sdk) => {
       const script = findExecutor();
       if (!script) return { ok: false, output: MISSING_EXECUTOR_OUTPUT };
       // App 进程（及其子进程）继承 --permission；子进程必须自己再声明需要的 fs 范围。
-      // 没开启权限模型时不能传 --allow-fs-*（会报 ERR_MISSING_OPTION）。
-      const perm = process.permission
-        ? ['--allow-fs-read=*', '--allow-fs-write=*', '--allow-child-process']
-        : [];
+      // 不再用 --allow-fs-read/write=*，收窄到宿主 home（junction 真实路径也一并给）。
+      const perm = execChildPerms(script);
       // 宿主 home：从宿主注入的 dataDir（<HanaData>/app-data/skin-wardrobe）反推，
       // 比依赖环境变量/宿主是否迁移更可靠（2026-12-08 迁移后 home 在 HANA_HOME 下）。
       const hanaHome = join(dataDir, '..', '..');
@@ -112,9 +141,7 @@ export default defineApp(async (sdk) => {
     try {
       const script = findExecutor();
       if (!script) return null;
-      const perm = process.permission
-        ? ['--allow-fs-read=*', '--allow-fs-write=*', '--allow-child-process']
-        : [];
+      const perm = execChildPerms(script);
       const hanaHome = join(dataDir, '..', '..');
       const node = await resolveNode();
       try {
@@ -144,9 +171,7 @@ export default defineApp(async (sdk) => {
     try {
       const script = findExecutor();
       if (!script) return { ok: false, output: MISSING_EXECUTOR_OUTPUT };
-      const perm = process.permission
-        ? ['--allow-fs-read=*', '--allow-fs-write=*', '--allow-child-process']
-        : [];
+      const perm = execChildPerms(script);
       const hanaHome = join(dataDir, '..', '..');
       const node = await resolveNode();
       try {
@@ -163,6 +188,80 @@ export default defineApp(async (sdk) => {
     } catch (e) {
       return { ok: false, output: '应用主题异常：' + ((e && e.message) || e) };
     }
+  }
+
+  /* ── 自愈入口：调执行器 heal 模式（按账本推导「该装的包」并幂等补装）──
+     与其它 spawn 同一条权限链（权限旗子一致）。返回 JSON 最后一行为结构化结果。 */
+  async function runHeal() {
+    const script = findExecutor();
+    if (!script) return { ok: false, output: MISSING_EXECUTOR_OUTPUT, json: null };
+    const perm = execChildPerms(script);
+    const hanaHome = join(dataDir, '..', '..');
+    const node = await resolveNode();
+    try {
+      const out = execFileSync(node, [...perm, script, '--hana-home', hanaHome, 'heal', '--apply'], {
+        encoding: 'utf8',
+        maxBuffer: 16 * 1024 * 1024,
+        windowsHide: true,
+      });
+      const line = out.trim().split('\n').filter(Boolean).pop() || '';
+      let json = null; try { json = JSON.parse(line); } catch { /* 非 JSON 留原文 */ }
+      return { ok: !!(json && json.ok), output: out, json };
+    } catch (e) {
+      const out = [e.stdout, e.stderr, e.message].filter(Boolean).join('\n').trim();
+      return { ok: false, output: out || '自愈执行器退出异常', json: null };
+    }
+  }
+
+  /* ── 皮肤启停闸门（skin-state 等价物）──
+     只存在 App 自己的 dataDir。自愈读它决定「要不要自动装回」：
+     用户按过停用（或手动关了自愈），就老老实实待着，不写入任何东西。 */
+  const skinStatePath = join(dataDir, 'skin-state.json');
+  const readSkinState = () => {
+    try {
+      const raw = JSON.parse(readFileSync(skinStatePath, 'utf8'));
+      return { enabled: raw.enabled !== false, updatedAt: Number(raw.updatedAt) || 0 };
+    } catch { return { enabled: true, updatedAt: 0 }; }
+  };
+  const writeSkinState = (enabled) => {
+    const state = { enabled: !!enabled, updatedAt: Date.now() };
+    mkdirSync(dataDir, { recursive: true });
+    const tmp = skinStatePath + '.' + randomUUID() + '.tmp';
+    try {
+      writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n', 'utf8');
+      renameSync(tmp, skinStatePath);
+    } catch (e) {
+      try { rmSync(tmp, { force: true }); } catch { /* 清不掉算了 */ }
+      throw e;
+    }
+    return state;
+  };
+
+  let lastHealReport = { at: null, action: 'init', ok: null, message: '还没自检过' };
+  async function healCheck(source) {
+    // 环境变量级 kill switch：可整段快速回退，不碰磁盘
+    if (process.env.HANA_SKIN_WARDROBE_HEAL === '0') {
+      lastHealReport = { at: new Date().toISOString(), action: 'disabled', ok: true, message: '自愈已被环境变量关闭（HANA_SKIN_WARDROBE_HEAL=0）' };
+      return lastHealReport;
+    }
+    if (!readSkinState().enabled) {
+      // 闸门关闭：不 spawn、不写任何文件
+      lastHealReport = { at: new Date().toISOString(), action: 'paused', ok: true, message: '皮肤已停用，不会自动装回' };
+      return lastHealReport;
+    }
+    const r = await runHeal();
+    const j = r.json || null;
+    lastHealReport = {
+      at: new Date().toISOString(),
+      action: 'heal',
+      ok: !!r.ok,
+      source: source || null,
+      message: j
+        ? (j.paused ? '自愈已暂停' : (Array.isArray(j.missing) && j.missing.length ? ('补装 ' + (j.healed || []).length + ' 个包') : '皮肤在位'))
+        : (r.ok ? '皮肤在位' : String(r.output || '').slice(0, 200)),
+      detail: j,
+    };
+    return lastHealReport;
   }
 
   /* ── 预装内置主题（幂等：已入库则跳过）── */
@@ -186,9 +285,26 @@ export default defineApp(async (sdk) => {
   }
 
   const readPending = () => {
-    try { return JSON.parse(readFileSync(pendingPath, 'utf8')); } catch { return []; }
+    try {
+      const v = JSON.parse(readFileSync(pendingPath, 'utf8'));
+      return Array.isArray(v) ? v : [];
+    } catch { return []; }
   };
-  const writePending = (list) => writeFileSync(pendingPath, JSON.stringify(list, null, 2), 'utf8');
+  // 乐观锁的 revision：内容 sha256 前 24 位（照 hanako-xiaozhuangxia preferences.mjs）。
+  // 不往 pending.json 里塞版本字段，保持与旧版账本格式兼容；写入方带上自己读到的 revision，
+  // 与当前不一致就 409，不覆盖别处（agent / 另一面板）刚写的新条目。
+  const revisionOf = (list) => createHash('sha256').update(JSON.stringify(list)).digest('hex').slice(0, 24);
+  const writePending = (list) => {
+    // 原子写：同目录临时文件 + rename，避免并发读到半截 JSON。
+    const tmp = pendingPath + '.' + randomUUID() + '.tmp';
+    try {
+      writeFileSync(tmp, JSON.stringify(list, null, 2), 'utf8');
+      renameSync(tmp, pendingPath);
+    } catch (e) {
+      try { rmSync(tmp, { force: true }); } catch { /* 清不掉算了 */ }
+      throw e;
+    }
+  };
 
   /* ── 包 ↔ 宿主用户自定义主题 id 的映射表 ── */
   const HOST_LINK_PACK_ID = /^[A-Za-z0-9_.-]+$/;
@@ -402,12 +518,19 @@ export default defineApp(async (sdk) => {
       return c.json({ ok: true, packId });
     });
 
-    app.get('/pending', (c) => c.json({ ok: true, pending: readPending() }));
+    app.get('/pending', (c) => {
+      const pending = readPending();
+      return c.json({ ok: true, pending, revision: revisionOf(pending) });
+    });
 
     app.post('/pending', async (c) => {
-      const body = await c.req.json();
+      const body = await c.req.json().catch(() => ({}));
       if (!body || !body.op) return c.json({ ok: false, error: 'op 缺失' }, 400);
       const list = readPending();
+      // 乐观锁（与 preferences.mjs 同做法）：带了 expectedRevision 且与当前不符 → 409，不覆盖别人的新条目。
+      if (body.expectedRevision != null && String(body.expectedRevision) !== revisionOf(list)) {
+        return c.json({ ok: false, error: '另一处刚改过待办队列，请刷新后再试', revision: revisionOf(list) }, 409);
+      }
       const item = {
         id: 'op_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
         op: body.op,
@@ -418,14 +541,20 @@ export default defineApp(async (sdk) => {
       };
       list.push(item);
       writePending(list);
-      return c.json({ ok: true, item, total: list.length });
+      return c.json({ ok: true, item, total: list.length, revision: revisionOf(list) });
     });
 
-    app.delete('/pending/:id', (c) => {
+    app.delete('/pending/:id', async (c) => {
       const id = c.req.param('id');
-      const list = readPending().filter((x) => x.id !== id);
-      writePending(list);
-      return c.json({ ok: true, total: list.length });
+      const body = await c.req.json().catch(() => ({}));
+      const expected = body && body.expectedRevision != null ? body.expectedRevision : c.req.query('expectedRevision');
+      const list = readPending();
+      if (expected != null && String(expected) !== revisionOf(list)) {
+        return c.json({ ok: false, error: '另一处刚改过待办队列，请刷新后再试', revision: revisionOf(list) }, 409);
+      }
+      const next = list.filter((x) => x.id !== id);
+      writePending(next);
+      return c.json({ ok: true, total: next.length, revision: revisionOf(next) });
     });
 
     // 执行待办：读队列 -> 跑内置执行器 -> 标记完成（执行器自己写 pending.json）
@@ -437,6 +566,19 @@ export default defineApp(async (sdk) => {
       } catch (e) {
         return c.json({ ok: false, output: '执行待办异常：' + ((e && e.message) || e) });
       }
+    });
+
+    // 自愈闸门与状态：GET 看；POST { enabled?, run? } 改闸门 / 手动跑一次
+    app.get('/heal', (c) => c.json({ ok: true, state: readSkinState(), last: lastHealReport }));
+    app.post('/heal', async (c) => {
+      const body = await c.req.json().catch(() => ({}));
+      let state = readSkinState();
+      if (body && typeof body.enabled === 'boolean') {
+        try { state = writeSkinState(body.enabled); } catch (e) { return c.json({ ok: false, error: '写入 skin-state 失败：' + ((e && e.message) || e) }, 500); }
+      }
+      let last = lastHealReport;
+      if (body && body.run) last = await healCheck('manual');
+      return c.json({ ok: true, state, last });
     });
 
     app.get('/state', (c) => {
@@ -916,7 +1058,7 @@ export default defineApp(async (sdk) => {
       if (!list.length) return { content: [{ type: 'text', text: '衣橱没有待办。' }] };
       const lines = list.map((x) => `- [${x.id}] ${x.op}  ${x.themeId || x.packId || ''}  (${x.at})`);
       return {
-        content: [{ type: 'text', text: '待办 ' + list.length + ' 条：\n' + lines.join('\n') }],
+        content: [{ type: 'text', text: '待办 ' + list.length + ' 条（revision ' + revisionOf(readPending()) + '）：\n' + lines.join('\n') }],
       };
     },
   });
@@ -942,12 +1084,18 @@ export default defineApp(async (sdk) => {
     description: '把衣橱里某条待办标记为完成（改完注册表后调用）。',
     parameters: {
       type: 'object',
-      properties: { id: { type: 'string', description: '待办 id，形如 op_xxx' } },
+      properties: {
+        id: { type: 'string', description: '待办 id，形如 op_xxx' },
+        expectedRevision: { type: 'string', description: '可选：读待办时拿到的 revision，账本被别处改过会报冲突' },
+      },
       required: ['id'],
     },
     execute: async (args) => {
       const id = args && args.id;
       const list = readPending();
+      if (args && args.expectedRevision != null && String(args.expectedRevision) !== revisionOf(list)) {
+        return { content: [{ type: 'text', text: '待办队列已被别处改动（当前 revision ' + revisionOf(list) + '），请先重新读再标记。' }] };
+      }
       const hit = list.find((x) => x.id === id);
       if (!hit) return { content: [{ type: 'text', text: '找不到待办 ' + id }] };
       hit.done = true;
@@ -966,6 +1114,53 @@ export default defineApp(async (sdk) => {
       return { content: [{ type: 'text', text: r.output }] };
     },
   });
+
+  await sdk.tools.register({
+    name: 'wardrobe_heal',
+    description: '自愈开关与手动运行：读/写 skin-state.json 闸门，或立刻按账本把缺失的已启用皮肤幂等补装进宿主。enabled=false 时自愈不会写任何东西。',
+    parameters: {
+      type: 'object',
+      properties: {
+        enabled: { type: 'boolean', description: '可选：设自愈闸门开关（false=停用自愈，不自动装回）' },
+        run: { type: 'boolean', description: '可选：传 true 立刻跑一次自愈自检+补装' },
+      },
+    },
+    execute: async (args) => {
+      let state = readSkinState();
+      if (args && typeof args.enabled === 'boolean') state = writeSkinState(args.enabled);
+      let last = lastHealReport;
+      if (args && args.run) last = await healCheck('tool');
+      return { content: [{ type: 'text', text: '自愈闸门 enabled=' + state.enabled + (last ? ' · 上次：' + last.action + '/' + (last.ok ? 'ok' : 'fail') + ' ' + last.message : '') }] };
+    },
+  });
+
+  /* ── 升级自愈：Hana 换掉 renderer 目录后，主题 CSS 与注册表条目会一起消失 ──
+     启动即查一次 → 4s 复查一次 → 之后每 8s 盯 desktop-target.json（内容变了才再查）。
+     盯版本目录靠执行器 report 回指纹（App 进程被权限模型关在自己的 dataDir 里，
+     直接读 ~/.hanako/artifacts 会被拒），指纹没变就什么都不做。
+     闸门关闭时 healCheck 直接返回，不 spawn、不写任何文件。 */
+  (function startHealWatch() {
+    let stopped = false;
+    const run = (source) => { if (!stopped) void healCheck(source).catch((e) => sdk.logger.warn('自愈异常：' + ((e && e.message) || e))); };
+    run('startup');
+    const t = setTimeout(() => run('recheck'), 4000);
+    t.unref?.();
+    let lastFingerprint = null;
+    const iv = setInterval(async () => {
+      if (stopped) return;
+      try {
+        const rep = await runReport();
+        const fp = rep && rep.targetFingerprint ? rep.targetFingerprint : null;
+        if (!fp) return;
+        const first = lastFingerprint === null;
+        if (fp === lastFingerprint) return;
+        lastFingerprint = fp;
+        if (!first) run('target-changed'); // 第一次只记基线，不重复装
+      } catch { /* report 失败下轮再说 */ }
+    }, 8000);
+    iv.unref?.();
+    sdk.logger.info('[skin-wardrobe] 自愈已挂上：启动即查、4s 复查、每 8s 盯版本目录');
+  })();
 
   await sdk.logger.info('skin-wardrobe v2 后端就绪，库存 ' + listSkins().length + ' 个');
 });
