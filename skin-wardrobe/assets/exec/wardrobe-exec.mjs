@@ -13,10 +13,11 @@
  *   node patch/scripts/wardrobe-exec.mjs            干跑，只报告
  *   node patch/scripts/wardrobe-exec.mjs --apply    真执行
  */
-import { readFileSync, writeFileSync, existsSync, copyFileSync, mkdirSync, readdirSync, rmSync, renameSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, copyFileSync, mkdirSync, readdirSync, rmSync, renameSync, realpathSync, statSync } from 'node:fs';
 import { join, basename, dirname, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { execFileSync } from 'node:child_process';
+import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -204,10 +205,145 @@ function bgHexOf(colors) {
 /** 老名字保留（若别处还在用） */
 const hexToRgb = (hex) => parseRgbTriple(hex);
 
+/* ═══ t45 · 装饰图层（deco.layers）═══════════════════════════════════
+   图层真源：skin.json 的 deco.layers
+   素材真源：APP_DATA/deco/<file>；build 前复制到 themes/deco/
+   输出：每层一条伪元素规则 + 接管变量（--deco-b4-on / --deco-b5a-on / --deco-b5b-on）
+   镜像：<id>-live.css（内容同、id 不同）用于热翻面（Hana 渲染器 href 变才重载） */
+const DECO_DIR = join(APP_DATA, 'deco');
+/* rel: true = 官方 CSS 里这个锚点**没有定位基准**，图层必须顺带给它补 position:relative，
+   否则绝对定位的伪元素会跑到最近的有定位的祖先上去（表现为「贴纸飘到侧栏顶上」）。
+   补定位用 :where() 把特异性压到最低：官方若有更具体的 position:absolute，仍然官方赢 ——
+   宁可装饰错位，不能把宿主的布局打坏。
+   体检数据（1.6.80，position-audit2.mjs 直读 CSS 不截断）：
+     _fpSidebarHost_       0 条 relative，overflow:visible → 需补
+     sidebar-activity-bar  0 条 relative            → 需补
+     [data-chalkboard-root] 0 条 relative           → 需补
+     _sessionSearchBox_    官方自带 relative        → 不补
+     _fpUserBar_           官方自带 relative        → 不补 */
+const DECO_ANCHORS = {
+  'user-bubble': { sel: '.chat-area [data-user-bubble]', rel: false },            // 模板 §b4-0 已补 relative
+  'input-card': { sel: '[data-input-card]', rel: false },                         // 官方 _input-wrapper_ 自带 relative+isolate
+  'assistant-msg': { sel: '.chat-area [class*="_messageAssistant_"]:not([class*="_processFold"])', rel: false },
+  'workspace-card': { sel: '[class*="_workspaceCardSurface_"]', rel: false },
+  'tool-group': { sel: '[class*="_toolGroup"]', rel: false },                     // 官方 relative ✓ 但带 overflow:hidden，会被裁
+  'window-root': { sel: '[data-chalkboard-root]', rel: true },
+  /* ── B1 侧栏四锚点（2026-12-27）── */
+  'sidebar-host': { sel: '[class*="_fpSidebarHost_"]', rel: true },
+  'session-search': { sel: '[class*="_sessionSearchBox_"]', rel: false },
+  'user-bar': { sel: '[class*="_fpUserBar_"]', rel: false },
+  'activity-bar': { sel: '.sidebar-activity-bar', rel: true },        // ⚠ 多实例：每个导航行一个，实测 6 处
+  'avatar-row': { sel: '.chat-area [class*="_avatarRow_"]', rel: false },
+  'send-btn': { sel: '[class*="_send-btn_"]', rel: false },
+  'activity-bar-box': { sel: '[class*="_nav_"]:has(.sidebar-activity-bar)', rel: true },  // 单点：导航列容器（:has(> .bar) 只会命中每行，实测 5-6 处，所以改用 _nav_ 容器）
+};
+const DECO_BLENDS = new Set(['normal', 'screen', 'overlay', 'soft-light', 'multiply', 'luminosity']);
+const DECO_EDGES = new Set(['top-right', 'top-left', 'bottom-right', 'bottom-left', 'top-full', 'bottom-full', 'left-full', 'right-full']);
+const DECO_SAFE_ASSET = /^[A-Za-z0-9._-]{1,80}$/;
+const DECO_PX = (v, d) => { const n = Number(v); return Number.isFinite(n) ? Math.round(Math.max(0, Math.min(2000, n))) : d; };
+
+function decoLayersOf(pack) {
+  const d = pack && pack.deco;
+  const arr = d && Array.isArray(d.layers) ? d.layers : [];
+  return arr.filter((l) => l && typeof l === 'object'
+    && DECO_SAFE_ASSET.test(String(l.asset || ''))
+    && DECO_ANCHORS[String(l.anchor || '')]
+    && (l.slot === 'before' || l.slot === 'after'));
+}
+function enabledDecoLayers(pack) { return decoLayersOf(pack).filter((l) => l.enabled !== false); }
+
+/** 把开启图层引用的素材从素材库复制到 themes/deco（主窗口 + App 侧） */
+function syncDecoAssets(pack) {
+  const used = new Set(enabledDecoLayers(pack).map((l) => l.asset));
+  const out = { copied: [], missing: [] };
+  if (!used.size) return out;
+  const dirs = [join(THEMES_DIR, 'deco'), join(APP_THEMES_DIR, 'deco')];
+  for (const dir of dirs) { try { mkdirSync(dir, { recursive: true }); } catch { /* 创不了目录就报 missing */ } }
+  for (const f of used) {
+    const src = join(DECO_DIR, f);
+    if (!existsSync(src)) { out.missing.push(f); continue; }
+    let ok = false;
+    for (const dir of dirs) { try { copyFileSync(src, join(dir, f)); ok = true; } catch { /* 侧写失败不阻塞 */ } }
+    if (ok) out.copied.push(f);
+  }
+  return out;
+}
+
+/** 生成主题 CSS 里的 deco 小节（图层规则 + 接管变量）；没东西可写就返回 '' */
+function buildDecoSection(pack, id) {
+  const layers = enabledDecoLayers(pack);
+  const hc = (pack.deco && pack.deco.hardcoded) || {};
+  const occ = (a, s) => layers.some((l) => l.anchor === a && l.slot === s);
+  const vars = [];
+  if (hc.userBubble === false || occ('user-bubble', 'after')) vars.push('--deco-b4-on: 0;');
+  if (hc.userBubble === false || occ('user-bubble', 'before')) vars.push('--deco-b4b-on: 0;');   // c4 叶形角饰（::before）
+  if (hc.inputCard === false || occ('input-card', 'before')) vars.push('--deco-b5a-on: 0;');
+  if (hc.inputCard === false || occ('input-card', 'after')) vars.push('--deco-b5b-on: 0;');
+  const out = [];
+  if (vars.length) {
+    out.push('/* deco 接管变量：硬编码花饰隐藏 */');
+    out.push(`:is([data-theme="${id}"]) { ${vars.join(' ')} }`);
+  }
+  const rules = [];
+  const relSels = [];
+  let skipped = 0;
+  for (const l of layers.slice(0, 24)) {
+    if (!existsSync(join(THEMES_DIR, 'deco', l.asset))) { skipped++; continue; }
+    const anchor = DECO_ANCHORS[l.anchor];
+    const sel = anchor.sel;
+    if (anchor.rel && !relSels.includes(sel)) relSels.push(sel);
+    const edge = DECO_EDGES.has(l.pos && l.pos.edge) ? l.pos.edge : 'top-right';
+    const x = DECO_PX(l.pos && l.pos.x, 8);
+    const y = DECO_PX(l.pos && l.pos.y, 6);
+    const w = DECO_PX(l.size && l.size.w, 24);
+    const h = DECO_PX(l.size && l.size.h, 24);
+    const op = Math.max(0, Math.min(1, Number(l.opacity ?? 0.9)));
+    const rot = Math.max(-180, Math.min(180, Math.round(Number(l.rotate) || 0)));
+    const tile = l.repeat === 'tile';
+    const parts = [`:is([data-theme="${id}"]) ${sel}::${l.slot} {`, '  content: "";', '  position: absolute;'];
+    if (tile) {
+      parts.push('  inset: 0;', `  background: url("deco/${l.asset}") 0 0 / ${w}px ${h}px repeat;`);
+    } else if (edge === 'left-full' || edge === 'right-full') {
+      // 两侧通栏竖条：上下留 y 边距，宽度 w，卡在左/右
+      parts.push(`  ${edge === 'left-full' ? 'left' : 'right'}: ${x}px;`);
+      parts.push(`  top: ${y}px;`, `  bottom: ${y}px;`, `  width: ${w}px;`);
+      parts.push(`  background: url("deco/${l.asset}") center / 100% 100% no-repeat;`);
+    } else if (edge === 'top-full' || edge === 'bottom-full') {
+      // 通栏横条：左右留 x 边距，高度 h，压在顶/底
+      parts.push(`  ${edge === 'top-full' ? 'top' : 'bottom'}: ${y}px;`);
+      parts.push(`  left: ${x}px;`, `  right: ${x}px;`, `  height: ${h}px;`);
+      parts.push(`  background: url("deco/${l.asset}") center / 100% 100% no-repeat;`);
+    } else {
+      parts.push(`  ${edge.startsWith('top') ? 'top' : 'bottom'}: ${y}px;`);
+
+      parts.push(`  ${edge.startsWith('top') ? 'bottom' : 'top'}: auto;`); // deco-fix: 对边清零
+      parts.push(`  ${edge.endsWith('right') ? 'right' : 'left'}: ${x}px;`);
+
+      parts.push(`  ${edge.endsWith('right') ? 'left' : 'right'}: auto;`); // deco-fix: 对边清零
+
+      parts.push('  margin: 0;'); // deco-fix: 对边清零
+      parts.push(`  width: ${w}px;`, `  height: ${h}px;`);
+      parts.push(`  background: url("deco/${l.asset}") center / contain no-repeat;`);
+    }
+    parts.push(`  opacity: ${op};`, `  transform: rotate(${rot}deg);`);
+    if (DECO_BLENDS.has(l.blend) && l.blend !== 'normal') parts.push(`  mix-blend-mode: ${l.blend};`);
+    parts.push('  pointer-events: none;', `  z-index: ${(['top-full','bottom-full','left-full','right-full'].includes(edge)) ? 40 : 1};`, '}'); // z-index-full: 通栏抬到 40
+    rules.push(parts.join('\n'));
+  }
+  if (relSels.length) {
+    out.push('/* deco 定位补丁：官方没给定位基准的锚点，:where() 压到最低特异性，官方更具体的 position 仍赢 */');
+    for (const sel of relSels) out.push(`:is([data-theme="${id}"]) :where(${sel}) { position: relative; }`);
+  }
+  if (vars.length && (rules.length || skipped || relSels.length)) out.push('');
+  if (rules.length) { out.push('/* deco layers */'); out.push(rules.join('\n\n')); }
+  if (skipped) out.push(`/* deco: ${skipped} 层素材缺失，已跳过 */`);
+  return out.length ? out.join('\n') : '';
+}
+
 /** 生成该皮肤的 CSS：配色块 + 背景块（用 Luna 的背景结构做模板） */
-function buildCss(pack, variant, appearance, suffix) {
+function buildCss(pack, variant, appearance, suffix, idSuffix) {
   const colors = variant.colors || {};
-  const id = 'hana-' + pack.packId + (suffix || '');
+  const id = 'hana-' + pack.packId + (idSuffix !== undefined ? idSuffix : (suffix || ''));
   const rawBg = colors['--bg'];
   let rgb;
   if (rawBg === undefined || rawBg === null || rawBg === '') {
@@ -326,6 +462,16 @@ function buildCss(pack, variant, appearance, suffix) {
     lines.push('}');
   }
 
+  /* 4c. deco 图层（deco.layers）+ 接管变量 */
+  {
+    const deco = buildDecoSection(pack, id);
+    if (deco) {
+      lines.push('');
+      lines.push('/* ── deco 图层 ── */');
+      lines.push(deco);
+    }
+  }
+
   /* 5. 兜底 */
   lines.push('');
   lines.push(`/* ── 兜底 ── */`);
@@ -334,6 +480,27 @@ function buildCss(pack, variant, appearance, suffix) {
   lines.push('}');
 
   return lines.join('\n') + '\n';
+}
+
+/* 写一份主题 CSS + 它的 -live 镜像（内容同 id 不同）+ 两条注册表。apply=false 时只算不写。 */
+function emitThemeWithMirror(pack, variantArg, appearance, suffix, themeId, i18n, { apply, log }) {
+  const liveId = themeId + '-live';
+  const css = buildCss(pack, variantArg, appearance, suffix, suffix);
+  const cssLive = buildCss(pack, variantArg, appearance, suffix, suffix + '-live');
+  if (log) console.log(`   生成 CSS ${themeId}.css（${(css.length / 1024).toFixed(0)} KB）+ 镜像 ${liveId}.css`);
+  if (apply) {
+    writeFileSync(join(THEMES_DIR, themeId + '.css'), css, 'utf8');
+    mirrorToApps(themeId, css);
+    writeFileSync(join(THEMES_DIR, liveId + '.css'), cssLive, 'utf8');
+    mirrorToApps(liveId, cssLive);
+    const bgHex = bgHexOf(variantArg.colors);
+    const mk = (id, name, mode) => JSON.stringify({ cssPath: `themes/${id}.css`, backgroundColor: bgHex, appearance, i18nName: name, i18nMode: mode });
+    const r1 = registryOps(['add', '--id', themeId, '--spec', mk(themeId, i18n.name, i18n.mode), '--apply']);
+    const r2 = registryOps(['add', '--id', liveId, '--spec', mk(liveId, i18n.name + ' · 热副卡', i18n.mode + ' · 热副卡'), '--apply']);
+    if (log) console.log('   ' + r1.trim().split('\n').join('\n   '));
+    if (log) console.log('   ' + r2.trim().split('\n').join('\n   '));
+  }
+  return { css, cssLive, liveId };
 }
 
 /* ── 幂等 enable：把一个包写成宿主主题（单套一条 / 双套两条）──
@@ -347,28 +514,19 @@ function enablePack(pack, { apply, log = true } = {}) {
   const isDual = !!(darkV && lightV);
   const displayName = (pack.names && (pack.names.zh || pack.names.en)) || pack.packId;
   const ids = [];
+  // 素材先同步（幂等）——buildDecoSection 按 themes/deco 里有没有该文件决定出不出版
+  const synced = syncDecoAssets(pack);
+  if (log && (synced.copied.length || synced.missing.length)) {
+    console.log(`   deco 素材：复制 ${synced.copied.length} 个${synced.missing.length ? '，缺失 ' + synced.missing.join(', ') : ''}`);
+  }
 
   if (!isDual) {
     // 老包 / 单套：完全走 v2 老路（spec §1），逐字节兼容、不产生带后缀 id
     const appearance = theme.appearance === 'light' ? 'light' : 'dark';
     const themeId = 'hana-' + pack.packId;
-    const cssOut = join(THEMES_DIR, themeId + '.css');
-    const css = buildCss(pack, { colors: theme.colors, background: theme.background, material: theme.material }, appearance, '');
-    if (log) console.log(`   生成 CSS ${themeId}.css（${(css.length / 1024).toFixed(0)} KB）`);
-    if (log) console.log(`   注册表插入 ${themeId}`);
-    if (apply) {
-      writeFileSync(cssOut, css, 'utf8');
-      mirrorToApps(themeId, css);
-      const spec = JSON.stringify({
-        cssPath: `themes/${themeId}.css`,
-        backgroundColor: bgHexOf(theme.colors),
-        appearance,
-        i18nName: displayName,
-        i18nMode: displayName + ' · 模式',
-      });
-      const r = registryOps(['add', '--id', themeId, '--spec', spec, '--apply']);
-      if (log) console.log('   ' + r.trim().split('\n').join('\n   '));
-    }
+    const variantArg = { colors: theme.colors, background: theme.background, material: theme.material };
+    emitThemeWithMirror(pack, variantArg, appearance, '', themeId,
+      { name: displayName, mode: displayName + ' · 模式' }, { apply, log });
     ids.push(themeId);
   } else {
     // 双套：暗 + 亮，各一份 CSS 与一条注册表条目（spec §1 / §3.1）
@@ -378,23 +536,9 @@ function enablePack(pack, { apply, log = true } = {}) {
     ];
     for (const { v, ap } of order) {
       const themeId = 'hana-' + pack.packId + '-' + ap;
-      const cssOut = join(THEMES_DIR, themeId + '.css');
-      const css = buildCss(pack, v, ap, '-' + ap);
-      if (log) console.log(`   生成 CSS ${themeId}.css（${(css.length / 1024).toFixed(0)} KB）`);
-      if (log) console.log(`   注册表插入 ${themeId}`);
-      if (apply) {
-        writeFileSync(cssOut, css, 'utf8');
-        mirrorToApps(themeId, css);
-        const spec = JSON.stringify({
-          cssPath: `themes/${themeId}.css`,
-          backgroundColor: bgHexOf(v.colors),
-          appearance: ap,
-          i18nName: displayName + ' · ' + (ap === 'dark' ? '暗色' : '亮色'),
-          i18nMode: displayName + ' · ' + (ap === 'dark' ? '暗色' : '亮色') + ' · 模式',
-        });
-        const r = registryOps(['add', '--id', themeId, '--spec', spec, '--apply']);
-        if (log) console.log('   ' + r.trim().split('\n').join('\n   '));
-      }
+      const suffixAp = ap === 'dark' ? '暗色' : '亮色';
+      emitThemeWithMirror(pack, v, ap, '-' + ap, themeId,
+        { name: displayName + ' · ' + suffixAp, mode: displayName + ' · ' + suffixAp + ' · 模式' }, { apply, log });
       ids.push(themeId);
     }
 
@@ -430,7 +574,7 @@ function disablePack(item) {
   const registered = readRegisteredIds();
   // 双套包：enable 写的是 -dark/-light 两条，停用带无后缀 id 会漏摘。
   // 以注册表 + 磁盘（含历史 .disabled）为存在性依据，三个候选 id 都查。
-  const candidates = [themeId, themeId + '-dark', themeId + '-light'];
+  const candidates = [themeId, themeId + '-dark', themeId + '-light', themeId + '-live', themeId + '-dark-live', themeId + '-light-live'];
   const onDisk = (id) => existsSync(join(THEMES_DIR, id + '.css')) || existsSync(join(THEMES_DIR, id + '.css.disabled'))
     || existsSync(join(APP_THEMES_DIR, id + '.css')) || existsSync(join(APP_THEMES_DIR, id + '.css.disabled'));
   let ids = candidates.filter((id) => (registered && registered.has(id)) || onDisk(id));
@@ -574,6 +718,26 @@ if (process.argv.includes('report')) {
   process.exit(0);
 }
 
+/* ── 默认生图模型：node wardrobe-exec.mjs image-default ──
+   宿主 bus 动词 provider:media-providers 只给 defaultConfigured 标志，不给具体 provider/model；
+   真源是 user/preferences.json 的 imageGeneration.defaultImageModel。
+   App 进程的 fs 权限只到自己的目录，读不到 user/，所以走执行器（它的权限根包含 HANA home）。 */
+if (process.argv.includes('image-default')) {
+  const out = { ok: false, source: 'user/preferences.json#imageGeneration.defaultImageModel', provider: null, model: null, error: null };
+  try {
+    const prefs = JSON.parse(readFileSync(join(HANA, 'user', 'preferences.json'), 'utf8'));
+    const d = prefs && prefs.imageGeneration && prefs.imageGeneration.defaultImageModel;
+    const pv = d && typeof d.provider === 'string' ? d.provider.trim() : '';
+    const md = d && typeof d.id === 'string' ? d.id.trim() : '';
+    if (pv && md) { out.ok = true; out.provider = pv; out.model = md; }
+    else out.error = 'preferences.imageGeneration.defaultImageModel 未配置（provider/id 缺失）';
+  } catch (e) {
+    out.error = '读 preferences 失败：' + String((e && e.message) || e);
+  }
+  console.log(JSON.stringify(out));
+  process.exit(out.ok ? 0 : 1);
+}
+
 /* ── 自愈模式：node wardrobe-exec.mjs heal [--apply] ──
    Hana 升级会换掉 renderer 目录，我们写的 themes/*.css 与三处注册表条目会一起消失。
    App 在启动 / 版本目录变化时调本模式：按 pending 账本推导「用户最后让它开着的包」，
@@ -647,6 +811,164 @@ if (process.argv.includes('heal')) {
   result.ok = result.errors.length === 0;
   console.log(JSON.stringify(result));
   process.exit(result.ok ? 0 : 1);
+}
+
+/* ── t45 decorefresh：重建该包 CSS（含 deco 图层）+ -live 镜像；当前主题是本包时热翻面 ──
+   热翻面：PUT /api/preferences/appearance 换 theme → 渲染器 theme-changed → setTheme → <link> href 变 → 重载。
+   镜像 id 是启动时读的 THEMES，重启前渲染器不认 → 用 APP_DATA/deco/.live-ready 标记把关。 */
+function httpPutAppearance(themeId) {
+  const info = JSON.parse(readFileSync(join(HANA, 'server-info.json'), 'utf8'));
+  return new Promise((resolve, reject) => {
+    const data = Buffer.from(JSON.stringify({ appearance: { theme: themeId } }), 'utf8');
+    const req = http.request({
+      host: '127.0.0.1', port: info.port, path: '/api/preferences/appearance', method: 'PUT',
+      headers: { authorization: 'Bearer ' + info.token, 'content-type': 'application/json', 'content-length': data.length },
+      timeout: 8000,
+    }, (res) => {
+      let b = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { b += c; });
+      res.on('end', () => resolve({ status: res.statusCode, body: b.slice(0, 200) }));
+    });
+    req.on('error', reject);
+    req.on('timeout', () => req.destroy(new Error('PUT timeout')));
+    req.write(data);
+    req.end();
+  });
+}
+
+async function decorefreshMain() {
+  const out = { ok: false, action: 'decorefresh', packId: null, ids: [], wrote: [], assets: { copied: [], missing: [] }, flip: null, note: '' };
+  try {
+    const packArg = (process.argv.includes('--pack') && process.argv[process.argv.indexOf('--pack') + 1]) || '';
+    out.packId = packArg;
+    if (!/^[A-Za-z0-9_.-]+$/.test(packArg)) throw new Error('--pack 缺失或非法');
+    const skinFile = join(SKINS, packArg, 'skin.json');
+    if (!existsSync(skinFile)) throw new Error('skin.json 不存在：' + skinFile);
+    const pack = JSON.parse(readFileSync(skinFile, 'utf8'));
+    const theme = pack.theme || {};
+    const variants = Array.isArray(theme.variants) ? theme.variants : null;
+    const darkV = variants && variants.find((v) => v && v.appearance === 'dark');
+    const lightV = variants && variants.find((v) => v && v.appearance === 'light');
+    const isDual = !!(darkV && lightV);
+
+    const synced = APPLY ? syncDecoAssets(pack) : { copied: [], missing: enabledDecoLayers(pack).filter((l) => !existsSync(join(DECO_DIR, l.asset))).map((l) => l.asset) };
+    out.assets = synced;
+
+    const pairs = [];
+    if (!isDual) {
+      const appearance = theme.appearance === 'light' ? 'light' : 'dark';
+      pairs.push({ v: { colors: theme.colors, background: theme.background, material: theme.material }, ap: appearance, suffix: '', themeId: 'hana-' + pack.packId });
+    } else {
+      pairs.push({ v: darkV, ap: 'dark', suffix: '-dark', themeId: 'hana-' + pack.packId + '-dark' });
+      pairs.push({ v: lightV, ap: 'light', suffix: '-light', themeId: 'hana-' + pack.packId + '-light' });
+    }
+
+    for (const p of pairs) {
+      const liveId = p.themeId + '-live';
+      const css = buildCss(pack, p.v, p.ap, p.suffix, p.suffix);
+      const cssLive = buildCss(pack, p.v, p.ap, p.suffix, p.suffix + '-live');
+      out.ids.push(p.themeId);
+      if (APPLY) {
+        writeFileSync(join(THEMES_DIR, p.themeId + '.css'), css, 'utf8');
+        writeFileSync(join(THEMES_DIR, liveId + '.css'), cssLive, 'utf8');
+        mirrorToApps(p.themeId, css);
+        mirrorToApps(liveId, cssLive);
+        out.wrote.push(p.themeId + '.css', liveId + '.css');
+      }
+    }
+
+    if (APPLY) {
+      let cur = null;
+      try { const prefs = JSON.parse(readFileSync(join(HANA, 'user', 'preferences.json'), 'utf8')); cur = prefs.appearance && prefs.appearance.theme; } catch { /* */ }
+      const hit = pairs.find((p) => p.themeId === cur || (p.themeId + '-live') === cur);
+      const liveReady = existsSync(join(DECO_DIR, '.live-ready'));
+      if (!hit) out.note = '当前主题不是本包，仅写文件未翻面';
+      else if (!liveReady) out.note = '镜像主题尚未生效（需重启一次 Hana；重启验后建 deco/.live-ready）';
+      else {
+        const main = hit.themeId, live = main + '-live';
+        const seq = cur === main ? [live, main] : [main, live];
+        const t0 = Date.now();
+        const r1 = await httpPutAppearance(seq[0]);
+        await new Promise((r) => setTimeout(r, 120));
+        const r2 = await httpPutAppearance(seq[1]);
+        out.flip = { flipped: r1.status === 200 && r2.status === 200, ms: Date.now() - t0, seq, status: [r1.status, r2.status] };
+        if (!out.flip.flipped) out.note = 'PUT 状态异常 ' + r1.status + '/' + r2.status;
+      }
+    }
+    out.ok = true;
+  } catch (e) {
+    out.error = String((e && e.message) || e);
+  }
+  console.log(JSON.stringify(out));
+  process.exit(out.ok ? 0 : 1);
+}
+
+if (process.argv.includes('decorefresh')) { await decorefreshMain(); }
+
+/* ── Step2 · 后处理模式：node wardrobe-exec.mjs matte --in X --out Y [--bg white] [--max-edge 384] ── */
+function flagVal(name, dflt = '') {
+  const i = process.argv.indexOf(name);
+  return i >= 0 ? String(process.argv[i + 1] || dflt) : dflt;
+}
+
+if (process.argv.includes('matte')) {
+  const out = { ok: false };
+  try {
+    const { postProcess } = await import('./matte.mjs');
+    const r = await postProcess(flagVal('--in'), {
+      bg: flagVal('--bg', 'white'),
+      maxEdge: Number(flagVal('--max-edge', '384')) || 384,
+      outFile: flagVal('--out') || null,
+      pad: Number(flagVal('--pad', '2')),
+    });
+    Object.assign(out, r);
+    if (r.ok && r.file) { try { out.size = statSync(r.file).size; } catch { /* 文件刚写，拿不到就算了 */ } }
+  } catch (e) {
+    out.error = String((e && e.message) || e);
+  }
+  console.log(JSON.stringify(out));
+  process.exit(out.ok ? 0 : 1);
+}
+
+/* ── 干跑模式：本地合成「纯色底 + 居中主体」测试图，不联网 ──
+   只用来验「提交 → 轮询 → 后处理 → 候选」这条链，不代替真实生图。 */
+if (process.argv.includes('synth')) {
+  const out = { ok: false };
+  try {
+    const { loadSharp } = await import('./matte.mjs');
+    const sharp = await loadSharp();
+    const outFile = flagVal('--out');
+    const seed = Number(flagVal('--seed', '1')) || 1;
+    const bgHex = flagVal('--bg', 'white') === 'green' ? '#00FF00' : '#FFFFFF';
+    const W = 512, H = 512;
+    const cx = W / 2 + ((seed * 37) % 60) - 30;
+    const cy = H / 2 + ((seed * 53) % 60) - 30;
+    const R = 110 + ((seed * 17) % 40);
+    const hue = (seed * 47) % 360;
+    const pts = [];
+    for (let i = 0; i < 10; i++) {
+      const ang = -Math.PI / 2 + (i * Math.PI) / 5;
+      const rad = i % 2 === 0 ? R : R * 0.45;
+      pts.push(`${(cx + Math.cos(ang) * rad).toFixed(1)},${(cy + Math.sin(ang) * rad).toFixed(1)}`);
+    }
+    const svg = `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">`
+      + `<rect width="${W}" height="${H}" fill="${bgHex}"/>`
+      + `<polygon points="${pts.join(' ')}" fill="hsl(${hue},72%,42%)"/>`
+      + `</svg>`;
+    const buf = await sharp(Buffer.from(svg)).png().toBuffer();
+    mkdirSync(dirname(outFile), { recursive: true });
+    writeFileSync(outFile, buf);
+    out.ok = true;
+    out.file = outFile;
+    out.size = buf.length;
+    out.seed = seed;
+    out.bg = bgHex;
+  } catch (e) {
+    out.error = String((e && e.message) || e);
+  }
+  console.log(JSON.stringify(out));
+  process.exit(out.ok ? 0 : 1);
 }
 
 /* ── 主流程 ──

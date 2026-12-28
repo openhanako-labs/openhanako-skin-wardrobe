@@ -807,6 +807,10 @@
  *  ⚠️ 工单 36 续 5 曾把描边挂在 `toolIndicator` / `toolGroupSummary` 两行上；用户 2026-10-13
  *  真机反馈展开态「三个盒子叠在一起」，续 6 整体上移到容器。单工具组外观不变（容器 = 那一行的盒）。
  *  ⚠️ 行内的图标 / 描述文字 / 状态符号一律不描：面挂容器、里面什么也不画。
+ *  ⚠️ 2026-12-23（先做档 §13.3）：逗号列表末位补一条 inset 3px 0 0
+ *     color-mix(in srgb, var(--accent) 55%, transparent) —— 左侧强调条
+ *     （对应参照 IF:264 的左木线；本皮肤不搬木色，取包内 --accent 55% 淡染）。
+ *     排在边线环之后叠在内侧；圆角由容器自身 radius 裁切，不占布局。
  * =========================================================================== */
 
 [data-theme^="hana-"]
@@ -827,7 +831,8 @@
     .chat-area [class*="_toolGroup_"] {
     box-shadow:
         inset 0 1px 0 rgba(255, 255, 255, var(--mat-rim)),
-        inset 0 0 0 1px var(--mat-edge);
+        inset 0 0 0 1px var(--mat-edge),
+        inset 3px 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 /* ===========================================================================
@@ -1005,3 +1010,130 @@
     --radius-chat-surface: 24px;
 }
 
+
+/* ===========================================================================
+ * 13. 组件级边线（先做档，与背景源 §44 同批；2026-12-23）
+ * ---------------------------------------------------------------------------
+ * 背景源（background-dark.css §44）负责填充 / 颜色 / 圆角 / 边框；本档只写
+ * box-shadow（铁律一不变）。三条：
+ *   13.1 会话条目选中态左侧强调条（对应参照 IF:143 的 inset 3px 左条）
+ *   13.2 输入卡聚焦态：钉住顶光 + 边线，外加强调光环
+ *        —— 官方 :focus-within (0,2,0) 会把 §4.4 的 (0,2,0) 顶掉、换成
+ *           --input-card-active-shadow，故与 §4.4 的 :hover 变体一样补 (0,3,0)；
+ *           焦点态官方底只有 0 2px 8px rgba(0,0,0,0.05)，此处原样抄进末位。
+ *   13.3 工具组左侧强调条 —— 并入 §9.3 原有两条 inset 之后（见 §9.3 注释补记）。
+ * 三条都只加视觉层、不占布局。风险：低（官方同级/更高级的状态类后到仍赢：
+ *   带 data-color-tag 的选中行官方 (0,3,0) 自带 ring，不被 13.1 抢）。
+ * =========================================================================== */
+
+/* 13.1 侧栏会话条目选中态 · 左侧强调条 — 组件：选中会话行；锚点：[class*="_sessionItemActive_"]；风险：低 */
+[data-theme^="hana-"]
+    [class*="_sessionItemActive_"] {
+    box-shadow: inset 3px 0 0 var(--accent);
+}
+
+/* 13.2 输入卡聚焦态 · 顶光 + 1px 边线 + 强调光环 — 组件：输入卡；锚点：[data-input-card]:focus-within（与 §4.4 同锚点）；风险：低 */
+[data-theme^="hana-"]
+    [data-input-card]:focus-within {
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, var(--mat-rim)),
+        inset 0 0 0 1px var(--mat-edge),
+        0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent),
+        0 2px 8px rgba(0, 0, 0, 0.05);
+}
+
+
+/* 13.4 输入卡聚焦态 · Code 页补丁（2026-12-24） — 官方 ._input-wrapper_[data-paper-pixel]:focus-within (0,3,0) 与 13.2 同级且加载在后（themeSheet 是 index.html 第 2 个 link，组件 CSS 在后）→ 会顶掉光环。补 (0,4,0)。组件：Code 页输入卡；锚点：[data-input-card][data-paper-pixel]:focus-within；风险：低（只叠同款光环） */
+[data-theme^="hana-"]
+    [data-input-card][data-paper-pixel]:focus-within {
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, var(--mat-rim)),
+        inset 0 0 0 1px var(--mat-edge),
+        0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent),
+        0 2px 8px rgba(0, 0, 0, 0.05);
+}
+
+
+/* ===========================================================================
+ * 14. 装饰 · 安全档（2026-12-24）：b1 容器内嵌细线
+ * ----------------------------------------------------------------------------
+ * 只写 box-shadow（inset）；不引图片、不抢伪元素、不碰布局与可读性。
+ * 目标：中风险 14 容器里还没有 inset 边线的 6 个（工作区卡 / 讨论卡 /
+ *       overlayContent>dialog / popover / 面板标题 / 助手消息容器[排除 processFold]）。
+ * 回退（单条）：删掉对应那条规则并重新 enable 生成 CSS；
+ * 回退（整节）：覆盖 backups\t44e-20261224 的 templates 后重新 enable。
+ * =========================================================================== */
+
+/* b1-1 工作区卡表面 — 锚点：[class*="_workspaceCardSurface_"]；回退：删本条 */
+[data-theme^="hana-"]
+    [class*="_workspaceCardSurface_"] {
+    box-shadow: inset 0 0 0 1px var(--mat-edge);
+}
+
+/* b1-2 讨论卡 / feed 卡宿主 — 锚点：[class*="_discussionCard_"]；回退：删本条 */
+[data-theme^="hana-"]
+    [class*="_discussionCard_"] {
+    box-shadow: inset 0 0 0 1px var(--mat-edge);
+}
+
+/* b1-3 覆盖层 dialog — 锚点：[class*="_overlayContent_"] > [role="dialog"]；回退：删本条 */
+[data-theme^="hana-"]
+    [class*="_overlayContent_"] > [role="dialog"] {
+    box-shadow: inset 0 0 0 1px var(--mat-edge);
+}
+
+/* b1-4 浮层 / 下拉 — 锚点：[class*="_popover_"]；回退：删本条 */
+[data-theme^="hana-"]
+    [class*="_popover_"] {
+    box-shadow: inset 0 0 0 1px var(--mat-edge);
+}
+
+/* b1-5 面板标题 — 锚点：[class*="_tbTitle_"]；回退：删本条 */
+[data-theme^="hana-"]
+    [class*="_tbTitle_"] {
+    box-shadow: inset 0 0 0 1px var(--mat-edge);
+}
+
+/* b1-6 助手消息容器（排除 processFold 折叠面板） — 锚点：.chat-area [class*="_messageAssistant_"]:not([class*="_processFold"])；回退：删本条 */
+[data-theme^="hana-"]
+    .chat-area [class*="_messageAssistant_"]:not([class*="_processFold"]) {
+    box-shadow: inset 0 0 0 1px var(--mat-edge);
+}
+
+
+/* ===========================================================================
+ * 15. 花饰 b6：头像框花环（2026-12-24，主人同意）
+ * ----------------------------------------------------------------------------
+ * ⚠ 锚点修正（1.6.77 源码核实）：原拟 [class*="_avatarRow_"]::after —— 但 _avatarRow_044ab
+ *   是「头像 + 名字」整行 flex 容器（含 _avatarName_），不是头像；头像本体是
+ *   [data-avatar-role]（有图时是 <img>，无图时是 <span> 回退）。
+ *   <img> 上 ::after 不渲染 → 不用伪元素，用 box-shadow 画环（不占布局）。
+ * 回退：删本条 → 重新 enable 生成 CSS；整节见 backups\t44f-20261224。
+ * =========================================================================== */
+
+/* b6 头像框花环 — 1px 淡 accent 环 + 3px 淡晕；锚点：.chat-area [data-avatar-role]；回退：删本条 */
+[data-theme^="hana-"]
+    .chat-area [data-avatar-role] {
+    box-shadow:
+        0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent),
+        0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+
+/* ===========================================================================
+ * a3 卡面族（2026-12-27 Step3 / 施工单 A3）
+ * 体检结论（1.6.80 生成 CSS 逐条核对）：
+ *   B7  [class*="_workspaceCardSurface_"]  早已两条：角标细线（§b2-2）+ 内线 var(--mat-edge) —— 不动。
+ *   B8  [class*="_tbTitle_"]               早已一条内线 var(--mat-edge) —— 不动。
+ *   B14 [class*="_discussionCard_"]        早已一条内线 var(--mat-edge)；
+ *       它的另一半 [data-feed-card-host] 官方只有 pointer-events:auto（裸宿主、无面），
+ *       且宿主在 _discussionCard_ 里面，再套一圈内线会成双框 —— 跳过。
+ *   真正没覆盖的只有：B3 [class*="_processFoldSurface_"]（过程折叠面，官方 3 条规则、无任何材质）。
+ * 做法：只叠 inset 内线（不占布局、不影响尺寸），颜色沿用材质层的 var(--mat-edge)。
+ * 风险：低。
+ * 回退：删本条 → 重新 decorefresh 该包。
+ * =========================================================================== */
+[data-theme^="hana-"]
+    [class*="_processFoldSurface_"] {
+    box-shadow: inset 0 0 0 1px var(--mat-edge);
+}

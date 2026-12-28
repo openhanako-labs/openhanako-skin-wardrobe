@@ -33,6 +33,21 @@
   <link rel="stylesheet" href="./assets/panel.css">
   <link rel="stylesheet" href="./assets/controls.css">
   <link rel="stylesheet" href="./assets/hover-tip.css">
+  <style>
+    /* 诊断条（CDP 调试端口）—— 最小样式，跟随宿主主题变量 */
+    .diag { margin: 0 0 10px; border: 1px solid var(--border, #2a2a2a); border-radius: 10px;
+      background: color-mix(in srgb, var(--bg, #141313) 90%, white 2%); }
+    .diag > summary { cursor: pointer; padding: 8px 12px; font-size: 12.5px; color: var(--text-light, #b9b6b1); list-style: none; }
+    .diag > summary::-webkit-details-marker { display: none; }
+    .diag > summary::before { content: "▸ "; }
+    .diag[open] > summary::before { content: "▾ "; }
+    .diag-body { padding: 0 12px 10px; display: grid; gap: 6px; font-size: 12.5px; }
+    .diag-row { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+    .diag-state { margin: 0; color: var(--text-light, #b9b6b1); }
+    .diag-state.is-ok { color: var(--accent, #4fa3c7); }
+    .diag-state.is-wait { color: #d9a441; }
+    .diag-hint { margin: 0; opacity: .72; }
+  </style>
 </head>
 <body>
   <main class="wardrobe">
@@ -59,6 +74,16 @@
         <input id="file" type="file" accept=".json,application/json" hidden>
       </div>
     </header>
+
+    <!-- 诊断：CDP 调试端口（写 app-data/skin-wardrobe/settings.json，宿主启动时读取） -->
+    <details class="diag" id="diag">
+      <summary>诊断 · CDP 调试端口</summary>
+      <div class="diag-body">
+        <label class="diag-row"><input type="checkbox" id="cdp-enabled" class="wd-switch"> 启用 CDP 调试端口（127.0.0.1:9333）</label>
+        <p class="diag-state" id="cdp-state">状态：读取中…</p>
+        <p class="diag-hint">只监听本机，平时请保持关闭。修改后需重启 Hana 生效。</p>
+      </div>
+    </details>
 
     <!-- 顶层页签：皮肤库 / Evergarden 壁纸（各自独立分类）-->
     <nav class="tabs" id="tabs">

@@ -1,6 +1,7 @@
 import { hana } from './sdk.js';
 import { enhanceSelects, enhanceRanges, enhanceColors, closeAllPickers } from './controls.mjs';
 import { installTitleTips } from './hover-tip.mjs';
+import { openDeco } from './deco.mjs';
 import { packToCustomThemes } from './pack-to-host-theme.mjs';
 import {
   BASE_COLORS, PRESETS, hex2rgb, toHex, shade, luminance, deriveColors,
@@ -472,6 +473,13 @@ function card(s) {
   editBtn.textContent = '编辑';
   editBtn.addEventListener('click', () => editSkin(s));
   actions.appendChild(editBtn);
+
+  const decoBtn = document.createElement('button');
+  decoBtn.className = 'btn btn-quiet';
+  decoBtn.textContent = '装饰';
+  decoBtn.setAttribute('data-tip', '装饰图层：用素材给界面加花饰（保存即热应用）');
+  decoBtn.addEventListener('click', () => openDeco({ packId: s.packId, name: displayName(s) }));
+  actions.appendChild(decoBtn);
 
   const delBtn = document.createElement('button');
   delBtn.className = 'btn btn-quiet';
@@ -2270,3 +2278,44 @@ async function makeSkinFromEg(source, item, title, kind) {
 
 const egRefreshBtn = document.getElementById('eg-refresh-a');
 if (egRefreshBtn) egRefreshBtn.addEventListener('click', () => { loadEgStages(); loadEgItems('a'); loadEgItems('c'); });
+
+/* ── 诊断：CDP 调试端口开关（写 APP_DATA/settings.json，宿主启动时读）── */
+(async function initDiag() {
+  const cb = document.getElementById('cdp-enabled');
+  const st = document.getElementById('cdp-state');
+  if (!cb || !st) return;
+  const paint = (d) => {
+    st.classList.remove('is-ok', 'is-wait');
+    if (d.cdpEnabled && d.listening) {
+      st.textContent = '状态：已生效 · 127.0.0.1:' + d.port + ' 正在监听';
+      st.classList.add('is-ok');
+    } else if (d.cdpEnabled && !d.listening) {
+      st.textContent = '状态：已开启，等待重启 Hana 生效';
+      st.classList.add('is-wait');
+    } else if (!d.cdpEnabled && d.listening) {
+      st.textContent = '状态：开关已关，但端口仍在监听（重启后释放）';
+      st.classList.add('is-wait');
+    } else {
+      st.textContent = '状态：已关闭';
+    }
+  };
+  try {
+    const d = await api('GET', '/diag');
+    cb.checked = !!(d && d.cdpEnabled);
+    paint(d || {});
+  } catch (e) {
+    st.textContent = '状态：读取失败（' + e.message + '）';
+    return;
+  }
+  cb.addEventListener('change', async () => {
+    st.classList.remove('is-ok', 'is-wait');
+    st.textContent = '状态：保存中…';
+    try {
+      const r = await api('POST', '/diag', { cdpEnabled: cb.checked });
+      paint(r || {});
+    } catch (e) {
+      cb.checked = !cb.checked;
+      st.textContent = '状态：保存失败（' + e.message + '）';
+    }
+  });
+})();

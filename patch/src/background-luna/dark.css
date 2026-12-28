@@ -153,7 +153,9 @@
     --bg:         rgba(var(--bg-rgb), 0.55);
     --sidebar-bg: rgba(var(--bg-rgb), 0.55);
     background-color: transparent;
-    background-image: linear-gradient(rgba(var(--bg-rgb), 0.62), rgba(var(--bg-rgb), 0.62));
+    background-image:
+        linear-gradient(160deg, rgba(255, 255, 255, 0.05) 0%, rgba(255, 255, 255, 0) 45%),
+        linear-gradient(rgba(var(--bg-rgb), 0.62), rgba(var(--bg-rgb), 0.62));
 }
 
 /* ── 侧栏里的浮层：把 --bg 的「半透明泄漏」补回来（2026-10-19，用户报「字叠在一起」）──
@@ -955,4 +957,631 @@
     background-color: rgba(var(--bg-rgb), 0.80);
     -webkit-backdrop-filter: blur(var(--mat-blur, 26px)) saturate(125%);
     backdrop-filter: blur(var(--mat-blur, 26px)) saturate(125%);
+}
+
+/* ============================================================================
+ * 44. 组件级覆盖（先做档）：侧栏会话条目 / 输入区工具钮 / 输入卡补齐 /
+ *                             纯文字取色 / 侧栏零碎 / 通用按钮 / tab
+ * ---------------------------------------------------------------------------
+ * 依据：《皮肤组件覆盖对照.md》（OH-文本）§3.1「先做（低风险）」一档；
+ *   款式参照 hanako-xiaozhuangxia-main/assets/skin/island-frame.css
+ *   （IF:136-163 / 170-183 / 210-256 / 259-273 / 1155-1166 / 1241-1249 /
+ *    1294-1306 / 315-324）—— 只借「组件清单 + 状态语义」，不搬它的纸/木配色：
+ *   本文件是月夜玻璃皮肤，面 = rgba(--bg-rgb, α)、强调 = 包内 --accent 家族。
+ *
+ * 锚点复核（2026-12-23，renderer 1.6.73-beta 57c3810e…；脚本
+ *   临时\zx\_analysis\anchor-probe.cjs / probe-many.cjs；数字 = 命中次数，均 > 0）：
+ *   _sessionItem_ 61  _sessionItemActive_ 5  _sessionItemTitle_ 8
+ *   _sessionItemMeta_ 8  _sessionSectionTitle_ 6  _sessionSectionTitleMain_ 2
+ *   _sessionSearchBox_ 3  _sessionSearchInput_ 3（仅残留 CSS，JS 0 引用 → 旧类）
+ *   _fpUserBar_ 3  _iconButton_ 12  _fpUserIconBtn_ 4
+ *   sidebar-activity-bar 16  _input-actions_ 3  _input-bottom-bar_ 10
+ *   _input-controls_ 5  _attach-btn_ 6  _plan-mode-btn_ 9  _thinking-pill_ 8
+ *   _model-pill_ 8  _toolButton_ 8（在输入区之外：_composer_ 闲聊输入 + 3D 查看器）
+ *   _toolTag_ 2  _toolName_ 2  _thinkingBlock_ 2  _summaryLead_ 3  _tickerLine_ 2
+ *   _rowThinking_ 2  _rowProgress_ 2  _agentActivityHeader_ 3
+ *   _sectionTitle_ 6（泛名：StudioTab / SubProcessesSurface / TextInput 设置页三处共用 → 本轮不用）
+ *   _tabs_ 8  _tab_ 26  _topCenterTab_ 9  _topCenterTabActive_ 4
+ *   _button_ 49  _iconButton_ 12  data-input-card 13
+ *   仍未命中（延续对照清单 §4）：data-jian-drawer 0、data-studio-window-root 0
+ *
+ * 分工：本文件只写「填充 / 颜色 / 边框 / 圆角 / 过渡」（背景源）；
+ *   同批的 inset 边线 / 左侧强调条 / 聚焦光环写在材质源 material-bold.css §13。
+ * 纪律：不动 width / height / padding / margin / flex / grid；不改布局。
+ * 特异性：主题 CSS 排在官方组件 CSS 之前，故每条带 :is([data-theme=…]) 前缀
+ *   （+1 class）压过官方单类名；官方同级状态类靠「后到」继续赢（刻意不抢）：
+ *   _sessionItem[data-color-tag]、_plan-mode-btn._active_、_thinking-pill[data-open]、
+ *   _model-pill[data-open]、_tab_[data-active]、_button_ 的 data-tone / :hover 等。
+ * ========================================================================== */
+
+/* 侧栏 · 会话条目（圆角 + 过渡）— 组件：会话列表行；锚点：[class*="_sessionItem_"]（ChalkboardRoot 独有）；风险：低 */
+:is([data-theme="hana-luna"]) [class*="_sessionItem_"] {
+    border-radius: calc(var(--radius-sm) * var(--corner-radius-scale, 1));
+    transition: background-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+/* 侧栏 · 会话条目 hover（强调淡染）— 组件：会话列表行；锚点：同上 + :hover:not([data-color-tag])（带色标行让位给宿主）；风险：低 */
+:is([data-theme="hana-luna"]) [class*="_sessionItem_"]:hover:not([data-color-tag]) {
+    background-color: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+
+/* 侧栏 · 会话条目选中态底 — 组件：当前会话行；锚点：[class*="_sessionItemActive_"]（挂在同一 button 上的附加类）；风险：低（带色标行官方 (0,3,0) 自带底与环，不抢） */
+:is([data-theme="hana-luna"]) [class*="_sessionItemActive_"]:not([data-color-tag]) {
+    background-color: var(--accent-light);
+}
+
+/* 侧栏 · 会话标题文字 — 组件：行标题；锚点：[class*="_sessionItemTitle_"] 及后代；风险：低（纯 color） */
+:is([data-theme="hana-luna"]) [class*="_sessionItemTitle_"],
+:is([data-theme="hana-luna"]) [class*="_sessionItemTitle_"] * {
+    color: var(--text);
+}
+
+/* 侧栏 · 会话元信息文字 — 组件：行副标题/时间；锚点：[class*="_sessionItemMeta_"] 及后代；风险：低（纯 color） */
+:is([data-theme="hana-luna"]) [class*="_sessionItemMeta_"],
+:is([data-theme="hana-luna"]) [class*="_sessionItemMeta_"] * {
+    color: var(--text-muted);
+}
+
+/* 侧栏 · 搜索框（玻璃井底 + 皮肤边）— 组件：会话搜索输入框；锚点：[class*="_sessionSearchBox_"] 上覆写 SelectWidget 读的 --search-input-* token（真正的输入框是共享 _input_，不是 _sessionSearchInput_）；风险：低 */
+:is([data-theme="hana-luna"]) [class*="_sessionSearchBox_"] {
+    --search-input-background: rgba(var(--bg-rgb), 0.70);
+    --search-input-border: var(--border);
+}
+
+/* 侧栏 · 分区标题（今天/本周）— 组件：会话分组标题；锚点：[class*="_sessionSectionTitle_"] / [class*="_sessionSectionTitleMain_"]；风险：低（色 + 字距） */
+:is([data-theme="hana-luna"]) [class*="_sessionSectionTitle_"],
+:is([data-theme="hana-luna"]) [class*="_sessionSectionTitleMain_"] {
+    color: var(--text-muted);
+    letter-spacing: 0.06em;
+}
+
+/* 侧栏 · 分区标题虚线底 — 组件：同上；锚点：[class*="_sessionSectionTitle_"]；风险：低（1px dashed 边框，border-box 不撑尺寸） */
+:is([data-theme="hana-luna"]) [class*="_sessionSectionTitle_"] {
+    border-bottom: 1px dashed color-mix(in srgb, var(--text-muted) 34%, transparent);
+}
+
+/* 侧栏 · 底部用户条（玻璃底）— 组件：用户栏；锚点：[class*="_fpUserBar_"]；风险：低（只底色；上缘细线官方 ::before 已有，不另加 border-top） */
+:is([data-theme="hana-luna"]) [class*="_fpUserBar_"] {
+    background-color: rgba(var(--bg-rgb), 0.72);
+}
+
+/* 侧栏 · 用户条图标钮（玻璃小方片）— 组件：用户栏图标钮；锚点：_fpUserBar_ 下的 [class*="_iconButton_"] / [class*="_fpUserIconBtn_"]（不裸用 _iconButton_，它在四处模块里有同名类）；风险：低 */
+:is([data-theme="hana-luna"]) [class*="_fpUserBar_"] :is([class*="_iconButton_"], [class*="_fpUserIconBtn_"]) {
+    background-color: rgba(var(--bg-rgb), 0.62);
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius-sm) * var(--corner-radius-scale, 1));
+    color: var(--text-muted);
+    transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+/* 侧栏 · 用户条图标钮 hover — 组件：同上；锚点：同上 + :hover；风险：低 */
+:is([data-theme="hana-luna"]) [class*="_fpUserBar_"] :is([class*="_iconButton_"], [class*="_fpUserIconBtn_"]):hover {
+    background-color: var(--accent-light);
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    color: var(--accent);
+}
+
+/* 侧栏 · 导航活动条选中态（aria-pressed）— 组件：automation / matters 活动条选中（Vx / j9 用 aria-pressed=当前页）；锚点：.sidebar-activity-bar[aria-pressed="true"]（2026-12-24 复核 1.6.77 源码：宿主不写 data-selected，原锚点空转）；风险：低 */
+:is([data-theme="hana-luna"]) .sidebar-activity-bar[aria-pressed="true"] {
+    background-color: var(--accent-light);
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius-sm) * var(--corner-radius-scale, 1));
+    box-shadow: none;
+}
+
+/* 侧栏 · 导航活动条选中态（aria-expanded）— 组件：capabilities / card-center 活动条选中（Kx / IP 用 aria-expanded=当前页；排除「更多」分组头 data-fp-nav-group-header 也有 aria-expanded）；锚点：.sidebar-activity-bar[aria-expanded="true"]:not([data-fp-nav-group-header])；风险：低 */
+:is([data-theme="hana-luna"]) .sidebar-activity-bar[aria-expanded="true"]:not([data-fp-nav-group-header]) {
+    background-color: var(--accent-light);
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius-sm) * var(--corner-radius-scale, 1));
+    box-shadow: none;
+}
+
+/* 侧栏 · 导航活动条选中态字/图标色（上面两条的后代）— 风险：低（纯 color） */
+:is([data-theme="hana-luna"]) .sidebar-activity-bar[aria-pressed="true"] *,
+:is([data-theme="hana-luna"]) .sidebar-activity-bar[aria-expanded="true"]:not([data-fp-nav-group-header]) * {
+    color: var(--accent);
+}
+
+/* 侧栏 · 导航活动条 hover — 锚点：.sidebar-activity-bar:hover；风险：低 */
+:is([data-theme="hana-luna"]) .sidebar-activity-bar:hover {
+    background-color: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+/* 输入区 · 工具钮底（玻璃小片）— 组件：底栏工具钮（回形针/命令/计划模式 在 _input-actions_；思考档/模型胶囊 在 _input-controls_，发送钮排除）；锚点：[class*="_input-actions_"] / [class*="_input-controls_"] 下 :where(button)（:where 保持 (0,2,0)，让官方同级状态类后到仍赢）；风险：低 */
+:is([data-theme="hana-luna"]) [class*="_input-actions_"] :where(button),
+:is([data-theme="hana-luna"]) [class*="_input-controls_"] :where(button:not([class*="_send-btn_"])) {
+    background-color: rgba(var(--bg-rgb), 0.62);
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius-sm) * var(--corner-radius-scale, 1));
+    color: var(--text-muted);
+    transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.16s ease;
+}
+
+/* 输入区 · 工具钮 hover（强调淡染 + 上浮 1px）— 组件：同上；锚点：底栏 _input-bottom-bar_ 下的 _input-actions_ / _input-controls_ 钮；官方 hover 为 (0,5,0)（:is(...):hover:not(:disabled):not([aria-disabled=true])），故这里带上同样的排除项，特异性 (0,6,1)/(0,7,1) 才压得住；风险：低（只视觉） */
+:is([data-theme="hana-luna"]) [class*="_input-bottom-bar_"] [class*="_input-actions_"] button:hover:not(:disabled):not([aria-disabled="true"]),
+:is([data-theme="hana-luna"]) [class*="_input-bottom-bar_"] [class*="_input-controls_"] button:not([class*="_send-btn_"]):hover:not(:disabled):not([aria-disabled="true"]) {
+    background-color: var(--accent-light);
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    color: var(--accent);
+    transform: translateY(-1px);
+}
+
+/* 输入区 · 闲聊输入（_composer_）工具钮 — 组件：ChalkboardRoot 的 _composer_ 输入条内 _toolButton_；锚点：[class*="_composer_"] [class*="_toolButton_"]（不裸用 _toolButton_：另一处命中是 3D 查看器工具栏）；风险：低 */
+:is([data-theme="hana-luna"]) [class*="_composer_"] [class*="_toolButton_"] {
+    background-color: rgba(var(--bg-rgb), 0.62);
+    border-radius: calc(var(--radius-sm) * var(--corner-radius-scale, 1));
+    color: var(--text-muted);
+    transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+/* 输入区 · 闲聊输入工具钮 hover — 组件：同上；锚点：同上 + :hover；风险：低 */
+:is([data-theme="hana-luna"]) [class*="_composer_"] [class*="_toolButton_"]:hover {
+    background-color: var(--accent-light);
+    color: var(--accent);
+}
+
+/* 输入卡补齐 · 玻璃底 + 皮肤边色 + 聚焦边色 — 组件：聊天输入卡外圈；锚点：[data-input-card]（JSX 明文 data 属性，跨构建稳）；底色 0.70 = 本皮肤「小块面」统一档（与 .input-area 的 --bg-card 同值，显式钉一份防上游结构/token 漂移）；风险：低 */
+:is([data-theme="hana-luna"]) [data-input-card] {
+    --input-card-border-color: var(--border);
+    --input-card-active-border-color: var(--accent);
+    background-color: rgba(var(--bg-rgb), 0.70);
+}
+
+/* 工具调用 · 工具标签（强调淡染签）— 组件：工具组内的工具名签；锚点：[class*="_toolTag_"]；风险：低（纯色/底/圆角） */
+:is([data-theme="hana-luna"]) [class*="_toolTag_"] {
+    color: var(--text);
+    background-color: var(--accent-light);
+    border-radius: calc(3px * var(--corner-radius-scale, 1));
+}
+
+/* 工具调用 · 工具名（钉住皮肤正文色 + 半档字重）— 组件：工具行名；锚点：[class*="_toolName_"]；风险：低 */
+:is([data-theme="hana-luna"]) [class*="_toolName_"] {
+    color: var(--text);
+    font-weight: 500;
+}
+
+/* 思考块正文（退一档到 muted）— 组件：思考块；锚点：[class*="_thinkingBlock_"]；风险：低（纯 color；官方未声明 color，原为继承 --text） */
+:is([data-theme="hana-luna"]) [class*="_thinkingBlock_"] {
+    color: var(--text-muted);
+}
+
+/* 思考 / 进度行文字（统一 muted）— 组件：折叠头、ticker、思考与进度行；锚点：[class*="_summaryLead_"] / [class*="_tickerLine_"] / [class*="_rowThinking_"] / [class*="_rowProgress_"]；风险：低（纯 color） */
+:is([data-theme="hana-luna"]) [class*="_summaryLead_"],
+:is([data-theme="hana-luna"]) [class*="_tickerLine_"],
+:is([data-theme="hana-luna"]) [class*="_rowThinking_"],
+:is([data-theme="hana-luna"]) [class*="_rowProgress_"] {
+    color: var(--text-muted);
+}
+
+/* Agent 活动面板分段标题 — 组件：活动面板标题；锚点：[class*="_agentActivityHeader_"]（1.6.73 里属 VoiceCallStage，已不是后台任务面板）；风险：低（纯 color + 字距） */
+:is([data-theme="hana-luna"]) [class*="_agentActivityHeader_"] {
+    color: var(--text-muted);
+    letter-spacing: 0.05em;
+}
+
+/* 模型胶囊（玻璃签，胶囊圆角）— 组件：底栏模型选择胶囊；锚点：[class*="_model-pill_"]；风险：低（打开态 [data-open=true] 官方同级后到，仍赢） */
+:is([data-theme="hana-luna"]) [class*="_model-pill_"] {
+    border-radius: 999px;
+    color: var(--text);
+}
+
+/* 模型胶囊 · 内部文字继承胶囊色 — 组件：同上；锚点：[class*="_model-pill_"] 后代；风险：低（纯 color） */
+:is([data-theme="hana-luna"]) [class*="_model-pill_"] * {
+    color: inherit;
+}
+
+/* tab · 工作区顶部页签（本构建的工作区卡页签是这套，不是 _tab_）— 组件：顶部居中页签；锚点：[class*="_topCenterTab_"]；风险：低（纯 color + 圆角） */
+:is([data-theme="hana-luna"]) [class*="_topCenterTab_"] {
+    color: var(--text-muted);
+    border-radius: calc(var(--radius-sm) * var(--corner-radius-scale, 1));
+}
+
+/* tab · 工作区页签 hover（强调色）— 组件：同上；锚点：同上 + :hover；风险：低 */
+:is([data-theme="hana-luna"]) [class*="_topCenterTab_"]:hover {
+    color: var(--accent);
+}
+
+/* tab · 工作区页签选中态 — 组件：当前页签；锚点：[class*="_topCenterTabActive_"]；风险：低 */
+:is([data-theme="hana-luna"]) [class*="_topCenterTabActive_"] {
+    color: var(--accent);
+}
+
+/* tab · 通用 Tabs 原语基础色 — 组件：Tabs 组件（分段/胶囊/下划线三变体共用）；锚点：[class*="_tabs_"] 下的 [class*="_tab_"]；风险：低（纯 color/圆角；选中态由官方 _pills_/_line_ 变体管；2026-12-24 修正：color 收窄到非 [data-active] / 非 _tabActive_*，否则 (0,3,0) 会压住官方 segmented 的 ._tab_353ff[data-active] (0,2,0)） */
+:is([data-theme="hana-luna"]) [class*="_tabs_"] [class*="_tab_"] {
+    border-radius: calc(var(--radius-xs) * var(--corner-radius-scale, 1));
+}
+
+/* tab · 通用 Tabs 基础色（仅未选中态）— 锚点：同上 + :not([data-active]):not([class*="_tabActive_"])；风险：低 */
+:is([data-theme="hana-luna"]) [class*="_tabs_"] [class*="_tab_"]:not([data-active]):not([class*="_tabActive_"]) {
+    color: var(--text-muted);
+}
+
+/* tab · 通用 Tabs 子元素继承 — 组件：同上；锚点：同上后代；风险：低 */
+:is([data-theme="hana-luna"]) [class*="_tabs_"] [class*="_tab_"] * {
+    color: inherit;
+}
+
+/* tab · 通用 Tabs hover → 强调色 — 组件：同上；锚点：同上 + :hover；风险：低 */
+:is([data-theme="hana-luna"]) [class*="_tabs_"] [class*="_tab_"]:hover * {
+    color: var(--accent);
+}
+
+/* 通用按钮 · 玻璃片底（只吃无配色变体的 ghost 基底按钮）— 组件：各模块 [class*="_button_"]（ChalkboardRoot 28px 钮 / PlanModeButton 图标钮 / TextInput·VoiceCallStage 标题栏钮…）；锚点：全局 [class*="_button_"] + :where 排除 primary/danger/success/secondary/ghost/variant- 变体；风险：中（:where 保持 (0,2,0)：只压官方基底 (0,1,0)，同级状态类与变体仍归官方） */
+:is([data-theme="hana-luna"]) [class*="_button_"]:where(:not([class*="_primary_"]):not([class*="_danger_"]):not([class*="_success_"]):not([class*="_secondary_"]):not([class*="_ghost_"]):not([class*="_variant-"])) {
+    background-color: rgba(var(--bg-rgb), 0.62);
+    border-radius: calc(var(--radius-sm) * var(--corner-radius-scale, 1));
+    transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+
+/* 通用图标钮 · 玻璃片底 — 组件：各模块 [class*="_iconButton_"]（24–32px 图标钮）；锚点：全局 [class*="_iconButton_"]；风险：中（(0,2,0)：官方 :hover 同级后到仍赢，且不写 border 以免顶掉它自带的 1px/3px 透明描边） */
+:is([data-theme="hana-luna"]) [class*="_iconButton_"] {
+    background-color: rgba(var(--bg-rgb), 0.62);
+    border-radius: calc(var(--radius-sm) * var(--corner-radius-scale, 1));
+    transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+
+/* ============================================================================
+ * 45. 装饰 · 安全档（2026-12-24）：b2 角标细线 / b3 低透明渐变纹理
+ * ----------------------------------------------------------------------------
+ * 只写 background-image 渐变 + background-size / position / repeat；
+ * 不引图片、不抢伪元素、不碰布局与可读性（alpha <= 0.06）。
+ * 回退（单条）：删掉对应规则并重新 enable 生成 CSS；
+ * 回退（整节）：覆盖 backups\t44e-20261224 的 templates 后重新 enable。
+ * ============================================================================ */
+
+/* b2-1 角标细线 · 覆盖层 dialog — 左上 / 右下 L 角（accent 55% 细线 14px）；回退：删本条 */
+:is([data-theme="hana-luna"]) [class*="_overlayContent_"] > [role="dialog"] {
+    --deco-corner: color-mix(in srgb, var(--accent) 55%, transparent);
+    background-image:
+        linear-gradient(var(--deco-corner), var(--deco-corner)),
+        linear-gradient(var(--deco-corner), var(--deco-corner)),
+        linear-gradient(var(--deco-corner), var(--deco-corner)),
+        linear-gradient(var(--deco-corner), var(--deco-corner));
+    background-size: 14px 1px, 1px 14px, 14px 1px, 1px 14px;
+    background-position: left 12px top 12px, left 12px top 12px, right 12px bottom 12px, right 12px bottom 12px;
+    background-repeat: no-repeat;
+}
+
+/* b2-2 角标细线 · 工作区卡表面 — 左上 / 右下 L 角；回退：删本条 */
+:is([data-theme="hana-luna"]) [class*="_workspaceCardSurface_"] {
+    --deco-corner: color-mix(in srgb, var(--accent) 55%, transparent);
+    background-image:
+        linear-gradient(var(--deco-corner), var(--deco-corner)),
+        linear-gradient(var(--deco-corner), var(--deco-corner)),
+        linear-gradient(var(--deco-corner), var(--deco-corner)),
+        linear-gradient(var(--deco-corner), var(--deco-corner));
+    background-size: 14px 1px, 1px 14px, 14px 1px, 1px 14px;
+    background-position: left 12px top 12px, left 12px top 12px, right 12px bottom 12px, right 12px bottom 12px;
+    background-repeat: no-repeat;
+}
+
+/* b3-1 低透明渐变纹理 · 侧栏 — 已在第 152 行 aside[data-titlebar-mode] 的 background-image 里合并为两层（上层 160deg 白 5%→0）；回退：把 aside 的 background-image 改回单层 linear-gradient(rgba(var(--bg-rgb), 0.62), …) */
+
+/* b3-2 低透明渐变纹理 · 输入卡 — 顶部 4% 白 → 0（180deg）；回退：删本条 */
+:is([data-theme="hana-luna"]) [data-input-card] {
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.04) 0%, rgba(255, 255, 255, 0) 40%);
+}
+
+
+/* ============================================================================
+ * 46. 花饰 b5 / b4（2026-12-24，主人已同意）：输入区花饰条 / 用户气泡小菱形
+ * ----------------------------------------------------------------------------
+ * 只写伪元素 + background 渐变；不引图片、不改布局尺寸（b4 需给气泡补 position:relative，
+ * 单列一行、可单独回退）。指针事件全部 none。
+ * 回退（单条）：删对应规则（b4 连 position 那条一起删）→ 重新 enable 生成 CSS。
+ * 回退（整节）：覆盖 backups\t44f-20261224 的 templates → 重新 enable。
+ * ============================================================================ */
+
+/* b5-1 输入区花饰条 · 顶部双色线 + 底部渐隐线 — 锚点：[data-input-card]::before
+   （官方 _input-wrapper_ 已有 position:relative；官方无 ::before 冲突）
+   C5 改造（2026-12-27）：原来只有底部 1px，现在一条伪元素带四道背景：
+     ①2px 双色线（accent 30% → accent-hover 60%，中间亮两头隐）贴顶 4px；
+     ②1px 渐隐线贴底 4px（原样保留）；
+     ③④两枚 12×12 斜向渐隐角饰（左下 + 右下），当「叶形」用——渐变而非图片，不增体积。
+   回退：删本条（回到只有底部线，就把 background-* 四层改回单层） */
+:is([data-theme="hana-luna"]) [data-input-card]::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-image:
+        linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 30%, transparent) 32%, color-mix(in srgb, var(--accent-hover, var(--accent)) 60%, transparent) 68%, transparent),
+        linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 55%, transparent), transparent),
+        linear-gradient(135deg, color-mix(in srgb, var(--accent) 40%, transparent) 0%, transparent 70%),
+        linear-gradient(225deg, color-mix(in srgb, var(--accent) 40%, transparent) 0%, transparent 70%);
+    background-repeat: no-repeat, no-repeat, no-repeat, no-repeat;
+    background-size: 48% 2px, 48% 1px, 12px 12px, 12px 12px;
+    background-position: 50% 4px, 50% calc(100% - 4px), 2px calc(100% - 2px), calc(100% - 2px) calc(100% - 2px);
+    pointer-events: none;
+    /* t45 接管：--deco-b5a-on=0 时隐藏（被用户图层占用输入卡 ::before 时自动置 0） */
+    opacity: calc(0.55 * var(--deco-b5a-on, 1));
+    transition: opacity var(--duration-fast, 160ms) var(--ease-out, ease-out);
+    z-index: 0;
+}
+
+/* b5-1f 输入卡聚焦时花饰提亮（C5）：只改 opacity，不动几何；特异性 (0,2,0) 压过 b5-1 的 (0,1,0) */
+:is([data-theme="hana-luna"]) [data-input-card]:focus-within::before {
+    opacity: calc(0.85 * var(--deco-b5a-on, 1));
+}
+
+/* b5-2 输入区花饰条 · 底部小菱形 — 锚点：[data-input-card]::after；回退：删本条 */
+:is([data-theme="hana-luna"]) [data-input-card]::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    bottom: 1px;
+    width: 5px;
+    height: 5px;
+    margin-left: -2.5px;
+    background: color-mix(in srgb, var(--accent) 60%, transparent);
+    transform: rotate(45deg);
+    pointer-events: none;
+    /* t45 接管：--deco-b5b-on=0 时隐藏（被用户图层占用输入卡 ::after 时自动置 0） */
+    opacity: calc(0.6 * var(--deco-b5b-on, 1));
+    z-index: 0;
+}
+
+/* b4-0 用户气泡补 position:relative（为 ::after 定位）— 锚点：.chat-area [data-user-bubble]；回退：删本条 */
+:is([data-theme="hana-luna"]) .chat-area [data-user-bubble] {
+    position: relative;
+}
+
+/* b4-1 用户气泡花饰 · 右上角小菱形 — 锚点：.chat-area [data-user-bubble]::after（官方 data-user-bubble 无 CSS 规则、无伪元素）；回退：删本条（与 b4-0 一起删） */
+:is([data-theme="hana-luna"]) .chat-area [data-user-bubble]::after {
+    content: "";
+    position: absolute;
+    top: 7px;
+    right: 9px;
+    width: 6px;
+    height: 6px;
+    background: color-mix(in srgb, var(--accent) 60%, transparent);
+    transform: rotate(45deg);
+    pointer-events: none;
+    /* t45 接管：--deco-b4-on=0 时隐藏（被用户图层占用气泡 ::after 时自动置 0） */
+    opacity: calc(0.7 * var(--deco-b4-on, 1));
+}
+
+/* c4 用户气泡叶形角饰（2026-12-27 Step3 / 施工单 C4）—— 锚点：.chat-area [data-user-bubble]::before
+   为什么用 ::before：::after 已被 b4-1 的菱形占住，::before 空着。
+   做法：一枚左上 + 一枚右下，12×12 斜向渐隐（accent 40% → 透明），渐变而非图片，不增体积；
+         不压文字（卡内边距 14px，角饰 12px 贴角）；pointer-events:none。
+   透明度 ≤0.45，不抢读。
+   接管：--deco-b4b-on=0 时隐藏（用户图层占用 user-bubble|before 时自动置 0）。
+   回退：删本条 + 删执行器里那条 --deco-b4b-on 变量。 */
+:is([data-theme="hana-luna"]) .chat-area [data-user-bubble]::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-image:
+        linear-gradient(135deg, color-mix(in srgb, var(--accent) 55%, transparent) 0%, color-mix(in srgb, var(--accent) 22%, transparent) 42%, transparent 72%),
+        linear-gradient(315deg, color-mix(in srgb, var(--accent) 55%, transparent) 0%, color-mix(in srgb, var(--accent) 22%, transparent) 42%, transparent 72%);
+    background-repeat: no-repeat, no-repeat;
+    background-size: 12px 12px, 12px 12px;
+    background-position: 0 0, 100% 100%;
+    pointer-events: none;
+    opacity: calc(0.45 * var(--deco-b4b-on, 1));
+    z-index: 0;
+}
+
+/* ===========================================================================
+ * a1 助手气泡壳 · 底（2026-12-27 Step3 / 施工单 A1）
+ * 组件：助手消息容器 —— 1.6.80 官方 11 条规则只有 color / line-height / font，
+ *       没有壳（底/边/圆角），文字直接压在壁纸上。
+ * 锚点：[class*="_messageAssistant_"]（排除 _processFold 折叠块）
+ *       本体 position:relative ✓、无 overflow:hidden → 可直接挂，无需补定位。
+ * 做法：底 + 圆角 + 10px/14px 内边（内边是真机对比后加的：不加时文字直接贴边、MOOD 行被上沿横切，明显局促）。
+ *       内边只影响气泡自身的文字换行宽度，不碰容器尺寸 / position / flex。
+ * 风险：中 —— 助手消息占屏面积最大，底色过重整页发灰，故取 42% 混合。
+ * 回退：删本条 → 重新 decorefresh 该包。
+ * 注：内线不用另写 —— 材质模板 §9 已有同锚点一条 `inset 0 0 0 1px var(--mat-edge)`。
+ * =========================================================================== */
+:is([data-theme="hana-luna"])
+    .chat-area [class*="_messageAssistant_"]:not([class*="_processFold"]) {
+    background: color-mix(in srgb, var(--bg-card, var(--bg)) 42%, transparent);
+    border-radius: calc(var(--radius-chat-surface, 16px) * var(--corner-radius-scale, 1));
+    padding: 10px 14px;
+}
+
+/* ===========================================================================
+ * a2 弹层族（2026-12-27 Step3 / 施工单 A2）
+ * 体检结论（1.6.80 官方规则，直读不截断）：
+ *   B9  [class*="_overlayContent_"]     只有 width，没有面 —— 面在里面的 _dialog_ 上；
+ *       且我们早有两处覆盖（玻璃 §glass + 内线 §mat），跳过。
+ *   B10 [class*="_dialog_"]             8 条 / 6 文件，自带 background:var(--bg-card) + radius-lg + shadow-2xl；
+ *       只有 [role="alertdialog"] 内的那条被玻璃覆盖过，其余 5 个组件裸着。
+ *   B11 [class*="_modal_"]              5 条 / 3 文件（文件历史 / 设置壳 / 提案编辑），一条覆盖都没有。
+ *   B12 [class*="_popover_"]            2 条都只有 width/overflow-y，没有面；内层面元素锚点未定 —— 跳过。
+ *   B13 [class*="_tooltip_"]            自带 --tooltip-bg/-text/-border 三件套 —— 只注入 border 色，不动底与字色。
+ * 做法：**只落一条** —— tooltip 边线色。
+ *       dialog / modal 的边线试过 outline（outline-offset:-1px），**在设置壳上没生效**：
+ *       实测模态左缘 x=387 处无 accent 色带，推断 outline 被内层面元素的背景盖住
+ *       （官方这几个容器都有个满铺的内层面）。要加边得换到内层锚点，不是 A 阶段的事。
+ *       底色也一律不动：官方本来就吃 --bg-card / --bg，早就是本皮肤的颜色；
+ *       实测设置弹窗内部像素（132,141,148）与 A2 前逐点一致，加玻璃底等于重写一遍、只降对比度。
+ * 风险：低。
+ * 回退：删本节 → 重新 decorefresh 该包。
+ * =========================================================================== */
+/* a2-1 提示气泡只换边线色：官方 background:var(--tooltip-bg, var(--text)) 与 color:var(--tooltip-text, var(--bg)) 一概不动 */
+:is([data-theme="hana-luna"]) {
+    --tooltip-border: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+/* a2-2 弹层边线 · 设置壳（2026-12-28 CDP 实测）
+   旧施工单写的 [class*="_dialog_"]/[class*="_modal_"] 这个版本里不存在。
+   1.6.80 设置弹窗真实结构：div[data-testid="settings-modal-overlay"] > div[role="dialog"][aria-modal="true"]。
+   outline 用 outline-offset:-1px 贴边，2px 探针实测一圈完整可见。
+   回退：删本条 → decorefresh。 */
+:is([data-theme="hana-luna"]) [data-testid="settings-modal-overlay"] > [role="dialog"] {
+    outline: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+    outline-offset: -1px;
+}
+
+/* ===========================================================================
+ * c10 侧栏透底毛玻璃（2026-12-27 Step3 / 施工单 C10）
+ * 体检（1.6.80 生成 CSS 第 96 行）：aside[data-titlebar-mode] 现在只有
+ *   --bg / --sidebar-bg = rgba(132,141,148,0.3) + 两层 background-image（0.62 灰 + 160deg 白 5%），
+ *   合计不透明度约 73%，壁纸只是隐约透过来 —— 没有 backdrop-filter，所以不是"毛玻璃"，只是"半透明"。
+ * 做法：只加 backdrop-filter（blur + 轻微提饱和），底与渐变一概不动。
+ * 性能：blur 作用在整条侧栏上，是这一节唯一的开销；真机滚 200 行做验收，卡就回退这条。
+ * 回退：删本条 → 重新 decorefresh。
+ * =========================================================================== */
+:is([data-theme="hana-luna"]) aside[data-titlebar-mode] {
+    -webkit-backdrop-filter: blur(var(--mat-blur, 26px)) saturate(115%);
+    backdrop-filter: blur(var(--mat-blur, 26px)) saturate(115%);
+}
+
+/* ===========================================================================
+ * d1 「不做清单」补课（2026-12-28 · 用户「都做」）
+ * 只动颜色/边框/圆角/阴影，不碰布局与状态机。
+ * 回退：删本节 → decorefresh。
+ * =========================================================================== */
+/* d1-1 发送按钮：accent 边线 + 轻底，hover 提亮 */
+:is([data-theme="hana-luna"]) [class*="_send-btn_"] {
+    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    color: color-mix(in srgb, var(--accent) 82%, var(--text));
+    border-radius: 999px;
+}
+:is([data-theme="hana-luna"]) [class*="_send-btn_"]:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+    border-color: var(--accent);
+}
+/* d1-2 头像花环：头像 img 套一圈 accent 细环 */
+:is([data-theme="hana-luna"]) .chat-area [class*="_avatarRow_"] img,
+:is([data-theme="hana-luna"]) .chat-area img[class*="_avatar_"] {
+    border-radius: 999px;
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent),
+                0 0 6px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+/* d1-3 聊天标题栏顶部按钮：圆一点 + accent 淡底 */
+:is([data-theme="hana-luna"]) [class*="_tileTopBtn_"] {
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    color: var(--accent);
+}
+/* d1-4 窗口控件条按钮：hover 才出 accent 环，平时不抢眼 */
+:is([data-theme="hana-luna"]) [data-titlebar-strip] button:hover {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+/* d1-5 滚动条：win32 下 webkit 伪元素无效，只能标准属性给色 */
+:is([data-theme="hana-luna"]) * {
+    scrollbar-color: color-mix(in srgb, var(--accent) 45%, transparent) transparent;
+}
+
+/* ===========================================================================
+ * r1 复刻小妆匣「焦点层」（2026-12-28）
+ * 来源：hanako-xiaozhuangxia-main/assets/skin/island-frame.css（2026-11 版）
+ *   - 输入框半包围花饰：::before 顶带平铺（120×24, repeat-x, 两端渐隐 mask）
+ *                       ::after  左右角饰（39×48，同时挂在两侧）
+ *   - 侧栏搜索框：slim-frame.png 木框 100% 100%
+ *   - 头像花环：_avatarRow_::after frame-hana-thin.png 44×44
+ * 素材已复制到 themes/（repo-*.png）。
+ * 回退：删本节 → decorefresh。
+ * =========================================================================== */
+/* r1-1 聊天输入框 · 顶带花条（骑在框上沿外侧） */
+:is([data-theme="hana-luna"]) [class*="_input-wrapper_"]::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    top: -12px;
+    width: calc(100% - 24px);
+    height: 24px;
+    background-image: url("deco/d2faebd5.webp"); /* swap-to-cloud r1-1 */
+    background-size: 120px 24px;
+    background-repeat: repeat-x;
+    background-position: center top;
+    mask-image: linear-gradient(to right, transparent, #000 40px, #000 calc(100% - 40px), transparent);
+    pointer-events: none;
+    z-index: 3;
+}
+/* r1-2 聊天输入框 · 左右角饰 */
+:is([data-theme="hana-luna"]) [class*="_input-wrapper_"]::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    top: -12px;
+    width: calc(100% + 14px);
+    height: 48px;
+    background-image: url("deco/c82bf35f.webp"), url("deco/c82bf35f.webp"); /* swap-to-cloud r1-2 */
+    background-size: 39px 48px;
+    background-repeat: no-repeat;
+    background-position: left top, right top;
+    pointer-events: none;
+    z-index: 4;
+}
+/* r1-3 侧栏搜索框 · 木框 */
+:is([data-theme="hana-luna"]) [class*="_sessionSearchBox_"] {
+    border-radius: 0; /* swap-to-cloud r1-3: 木框撤掉，改由云端素材接管 */
+}
+/* r1-4 头像花环 */
+:is([data-theme="hana-luna"]) [class*="_avatarRow_"] {
+    position: relative;
+}
+:is([data-theme="hana-luna"]) [class*="_avatarRow_"]::after {
+    content: "";
+    position: absolute;
+    left: -6px;
+    top: -6px;
+    width: 44px;
+    height: 44px;
+    background-image: url("deco/db0e896b.webp"); /* swap-to-cloud r1-4 */
+    background-size: contain;
+    background-repeat: no-repeat;
+    background-position: center;
+    pointer-events: none;
+    z-index: 2;
+}
+
+/* ===========================================================================
+ * r2 复刻小妆匣：发送钮徽章 + 用户气泡叶饰（2026-12-28）
+ * 来源 island-frame.css / island-bubbles.css
+ * =========================================================================== */
+/* r2-1 发送钮徽章（当前状态对应的小图形，默认叶） */
+:is([data-theme="hana-luna"]) [class*="_send-btn_"][class*="_send-btn_"]::before {
+    content: "";
+    position: absolute;
+    left: 7px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 15px;
+    height: 15px;
+    /* swap-to-cloud r2-1 默认图标留给 deco 层 */
+    background-size: contain;
+    background-repeat: no-repeat;
+    background-position: center;
+    pointer-events: none;
+    z-index: 2;
+}
+:is([data-theme="hana-luna"]) [class*="_send-btn_"][class*="_send-btn_"][class*="_is-streaming_"]::before {
+    /* swap-to-cloud r2-1 流式图标留给 deco 层 */
+}
+:is([data-theme="hana-luna"]) [class*="_send-btn_"][class*="_send-btn_"][class*="_is-steer_"]::before {
+    /* swap-to-cloud r2-1 插话图标留给 deco 层 */
+}
+:is([data-theme="hana-luna"]) [class*="_send-btn_"] {
+    position: relative;
+    padding-left: 27px;
+}
+:is([data-theme="hana-luna"]) [class*="_send-btn_"] > span svg,
+:is([data-theme="hana-luna"]) [class*="_send-btn_"] svg {
+    display: none;
+}
+/* r2-2 用户气泡 · 左下叶饰（::before 空着；::after 已被 deco 图层占用） */
+:is([data-theme="hana-luna"]) .chat-area [data-user-bubble]::before {
+    content: "";
+    position: absolute;
+    left: -9px;
+    bottom: -7px;
+    width: 23px;
+    height: 23px;
+    background-image: url("deco/b08a0e84.webp"); /* swap-to-cloud r2-2 */
+    background-size: contain;
+    background-repeat: no-repeat;
+    background-position: center;
+    transform: rotate(-45deg);
+    pointer-events: none;
+    z-index: 2;
 }

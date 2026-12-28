@@ -50,6 +50,7 @@ execSync(`powershell -NoProfile -Command "New-Item -ItemType Directory -Path '${
 for (const [src, dst] of [
   [join(PATCH, 'scripts', 'wardrobe-exec.mjs'), join(execDir, 'wardrobe-exec.mjs')],
   [join(PATCH, 'scripts', 'registry-ops.mjs'), join(execDir, 'registry-ops.mjs')],
+  [join(PATCH, 'scripts', 'matte.mjs'), join(execDir, 'matte.mjs')],
   [join(PATCH, 'src', 'material-universal', 'bold.css'), join(tplDir, 'material-bold.css')],
   [join(PATCH, 'src', 'background-luna', 'dark.css'), join(tplDir, 'background-dark.css')],
 ]) {

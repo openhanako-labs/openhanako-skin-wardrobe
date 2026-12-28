@@ -20,9 +20,10 @@
  */
 import { defineApp } from './sdk/app-contract/server-client.js';
 import { buildThemeInventory } from './assets/lib/inventory.js';
+import { buildPrompt, PROMPT_STYLES, BG_COLORS } from './assets/exec/matte.mjs';
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, existsSync, rmSync, statSync, appendFileSync, renameSync, realpathSync } from 'node:fs';
 import { execFileSync, execFile } from 'node:child_process';
-import { join, dirname } from 'node:path';
+import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
@@ -421,9 +422,586 @@ export default defineApp(async (sdk) => {
     return out.sort((a, b) => (b.favorite - a.favorite) || a.packId.localeCompare(b.packId));
   };
 
+  /* ── t45 · deco 图层：净化 + 热应用（调执行器 decorefresh）── */
+  function sanitizeDecoLayers(arr) {
+    const out = [];
+    const safe = /^[A-Za-z0-9._-]{1,80}$/;
+    const anchors = new Set(['user-bubble', 'input-card', 'assistant-msg', 'workspace-card', 'tool-group', 'window-root',
+      /* B1 侧栏四锚点（2026-12-27）—— 会话行 _sessionItem_ 本轮不挂 */
+      'sidebar-host', 'session-search', 'user-bar', 'activity-bar', 'activity-bar-box', 'avatar-row', 'send-btn']);
+    const edges = ['top-right', 'top-left', 'bottom-right', 'bottom-left', 'top-full', 'bottom-full', 'left-full', 'right-full'];
+    const blends = ['normal', 'screen', 'overlay', 'soft-light', 'multiply', 'luminosity'];
+    const num = (v, d, min, max) => { const n = Number(v); if (!Number.isFinite(n)) return d; return Math.max(min, Math.min(max, n)); };
+    for (const l of arr.slice(0, 24)) {
+      if (!l || typeof l !== 'object') continue;
+      const asset = String(l.asset || '');
+      if (!safe.test(asset)) continue;
+      const anchor = String(l.anchor || '');
+      if (!anchors.has(anchor)) continue;
+      out.push({
+        id: /^[a-z0-9-]{3,40}$/i.test(String(l.id || '')) ? String(l.id) : ('l-' + Math.random().toString(36).slice(2, 10)),
+        name: String(l.name || '').slice(0, 60),
+        enabled: l.enabled !== false,
+        asset, anchor,
+        slot: l.slot === 'before' ? 'before' : 'after',
+        pos: { edge: edges.includes(l.pos && l.pos.edge) ? l.pos.edge : 'top-right',
+          x: Math.round(num(l.pos && l.pos.x, 8, 0, 2000)), y: Math.round(num(l.pos && l.pos.y, 6, 0, 2000)) },
+        size: { w: Math.round(num(l.size && l.size.w, 24, 4, 2000)), h: Math.round(num(l.size && l.size.h, 24, 4, 2000)) },
+        opacity: Math.max(0, Math.min(1, num(l.opacity, 0.9, 0, 1))),
+        rotate: Math.round(num(l.rotate, 0, -180, 180)),
+        blend: blends.includes(l.blend) ? l.blend : 'normal',
+        repeat: l.repeat === 'tile' ? 'tile' : 'single',
+      });
+    }
+    return out;
+  }
+  function sanitizeHardcoded(h) {
+    const out = {};
+    if (h && typeof h === 'object') {
+      if (h.userBubble === false) out.userBubble = false;
+      if (h.inputCard === false) out.inputCard = false;
+    }
+    return out;
+  }
+  async function runDecoRefresh(packId) {
+    try {
+      const script = findExecutor();
+      if (!script) return { ok: false, error: MISSING_EXECUTOR_OUTPUT };
+      const perm = execChildPerms(script);
+      const hanaHome = join(dataDir, '..', '..');
+      const node = await resolveNode();
+      try {
+        const out = execFileSync(node, [...perm, script, '--hana-home', hanaHome, 'decorefresh', '--pack', packId, '--apply'], {
+          encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, windowsHide: true,
+        });
+        const line = out.trim().split('\n').filter(Boolean).pop() || '';
+        let json = null; try { json = JSON.parse(line); } catch { /* 非 JSON 留原文 */ }
+        return { ok: !!(json && json.ok), json, output: out.slice(-2000) };
+      } catch (e) {
+        const out = [e.stdout, e.stderr, e.message].filter(Boolean).join('\n').trim();
+        let json = null; try { json = JSON.parse(out.split('\n').filter(Boolean).pop() || ''); } catch { /* */ }
+        return { ok: false, json, output: out.slice(-2000), error: String((e && e.message) || e) };
+      }
+    } catch (e) {
+      return { ok: false, error: 'decorefresh 异常：' + String((e && e.message) || e) };
+    }
+  }
+
   /* ── 路由 ── */
   await sdk.routes.register((app) => {
     app.get('/skins', (c) => c.json({ ok: true, skins: listSkins() }));
+
+    /* ── t45 · deco 素材库 + 图层读写 ── */
+    const decoDir = join(dataDir, 'deco');
+    const decoFileRe = /^[A-Za-z0-9._-]{1,80}$/;
+
+    app.get('/deco/assets', (c) => {
+      const list = [];
+      try {
+        if (existsSync(decoDir)) {
+          for (const n of readdirSync(decoDir)) {
+            if (!/\.(png|webp|jpe?g)$/i.test(n)) continue;
+            let st = null; try { st = statSync(join(decoDir, n)); } catch { /* */ }
+            list.push({ file: n, name: n, size: st ? st.size : 0, mtime: st ? st.mtimeMs : 0 });
+          }
+        }
+      } catch (e) { return c.json({ ok: false, error: e.message }, 500); }
+      list.sort((a, b) => b.mtime - a.mtime);
+      return c.json({ ok: true, assets: list });
+    });
+
+    app.get('/deco/assets/:file', (c) => {
+      const f = c.req.param('file');
+      if (!decoFileRe.test(f)) return c.text('bad name', 400);
+      const p = join(decoDir, f);
+      if (!existsSync(p)) return c.text('not found', 404);
+      const buf = readFileSync(p);
+      const mime = /\.png$/i.test(f) ? 'image/png' : /\.webp$/i.test(f) ? 'image/webp' : 'image/jpeg';
+      return c.body(buf, 200, { 'content-type': mime, 'cache-control': 'max-age=300' });
+    });
+
+    app.post('/deco/assets', async (c) => {
+      const body = await c.req.json().catch(() => null);
+      if (!body || typeof body.dataUrl !== 'string') return c.json({ ok: false, error: 'dataUrl 缺失' }, 400);
+      const m = /^data:(image\/(?:png|webp|jpeg));base64,([A-Za-z0-9+/=\s]+)$/.exec(body.dataUrl);
+      if (!m) return c.json({ ok: false, error: '只收 PNG / WebP / JPEG 的 dataURL' }, 400);
+      const buf = Buffer.from(m[2], 'base64');
+      if (!buf.length) return c.json({ ok: false, error: '空图' }, 400);
+      if (buf.length > 256 * 1024) return c.json({ ok: false, error: '素材太大（上限 256KB）' }, 413);
+      const ext = m[1] === 'image/png' ? 'png' : m[1] === 'image/webp' ? 'webp' : 'jpg';
+      const file = createHash('sha1').update(buf).digest('hex').slice(0, 8) + '.' + ext;
+      try { mkdirSync(decoDir, { recursive: true }); writeFileSync(join(decoDir, file), buf); }
+      catch (e) { return c.json({ ok: false, error: '写入失败：' + e.message }, 500); }
+      const name = (typeof body.name === 'string' && body.name.slice(0, 80)) || file;
+      return c.json({ ok: true, asset: { file, name, size: buf.length } });
+    });
+
+    app.get('/skins/:packId/deco', (c) => {
+      const id = c.req.param('packId');
+      const f = join(skinsDir, id, 'skin.json');
+      if (!existsSync(f)) return c.json({ ok: false, error: '不存在' }, 404);
+      try {
+        const pack = JSON.parse(readFileSync(f, 'utf8'));
+        const d = pack.deco || {};
+        return c.json({ ok: true, layers: Array.isArray(d.layers) ? d.layers : [], hardcoded: d.hardcoded || {} });
+      } catch (e) { return c.json({ ok: false, error: '解析失败：' + e.message }, 500); }
+    });
+
+    app.post('/skins/:packId/deco', async (c) => {
+      const id = c.req.param('packId');
+      if (!isValidPackId(id)) return c.json({ ok: false, error: 'packId 非法' }, 400);
+      const f = join(skinsDir, id, 'skin.json');
+      if (!existsSync(f)) return c.json({ ok: false, error: '不存在' }, 404);
+      const body = await c.req.json().catch(() => null);
+      if (!body || !Array.isArray(body.layers)) return c.json({ ok: false, error: 'layers 必须是数组' }, 400);
+      if (body.layers.length > 24) return c.json({ ok: false, error: '最多 24 层' }, 400);
+      const pack = JSON.parse(readFileSync(f, 'utf8'));
+      const clean = sanitizeDecoLayers(body.layers);
+      pack.deco = { version: 1, layers: clean, hardcoded: sanitizeHardcoded(body.hardcoded) };
+      writeFileSync(f, JSON.stringify(pack, null, 2), 'utf8');
+      const r = await runDecoRefresh(id);
+      return c.json({ ok: true, saved: true, layers: clean.length, hot: (r.json || { flipped: false, note: r.error || (r.output || '').slice(-200) || '执行器无输出' }) });
+    });
+
+    /* ── 诊断 · CDP 调试端口开关 ──
+       真源：APP_DATA/settings.json 的 cdpEnabled；宿主 bootstrap 在启动时读同一个文件（由
+       .hanako-cn\diagnostics\patch-asar-cdp.mjs 注入）。这里只负责读写 + 探一下端口是否已在监听。 */
+    const SETTINGS_FILE = join(dataDir, 'settings.json');
+    function readSettingsFile() {
+      try { const j = JSON.parse(readFileSync(SETTINGS_FILE, 'utf8')); return (j && typeof j === 'object') ? j : {}; } catch { return {}; }
+    }
+    function writeSettingsFile(s) {
+      try { mkdirSync(dataDir, { recursive: true }); writeFileSync(SETTINGS_FILE, JSON.stringify(s, null, 2), 'utf8'); return true; }
+      catch (e) { sdk.logger.warn('settings.json 写入失败：' + e.message); return false; }
+    }
+    async function probeCdp(port = 9333) {
+      try {
+        const r = await fetch('http://127.0.0.1:' + port + '/json/version', { signal: AbortSignal.timeout(800) });
+        if (!r.ok) return { listening: false, browser: '' };
+        const j = await r.json().catch(() => ({}));
+        return { listening: true, browser: String((j && j.Browser) || '') };
+      } catch { return { listening: false, browser: '' }; }
+    }
+    app.get('/diag', async (c) => {
+      const s = readSettingsFile();
+      const p = await probeCdp(9333);
+      return c.json({ ok: true, cdpEnabled: s.cdpEnabled === true, port: 9333, listening: p.listening, browser: p.browser });
+    });
+    app.post('/diag', async (c) => {
+      const body = await c.req.json().catch(() => null);
+      if (!body || typeof body.cdpEnabled !== 'boolean') return c.json({ ok: false, error: 'cdpEnabled 必须是布尔值' }, 400);
+      const s = readSettingsFile();
+      s.cdpEnabled = body.cdpEnabled;
+      if (!writeSettingsFile(s)) return c.json({ ok: false, error: '写入 settings.json 失败' }, 500);
+      const p = await probeCdp(9333);
+      return c.json({ ok: true, cdpEnabled: s.cdpEnabled, port: 9333, listening: p.listening });
+    });
+
+    /* ── Step2 · 生图供应商目录（只读，不改用户偏好）──
+       provider:media-providers 是宿主 bus 动词；返回目录快照，单次选择不动 preferences。 */
+    const MEDIA_SETTINGS = join(dataDir, 'media-settings.json');
+    function readMediaSettings() {
+      try {
+        const j = JSON.parse(readFileSync(MEDIA_SETTINGS, 'utf8'));
+        return (j && typeof j === 'object') ? j : {};
+      } catch { return {}; }
+    }
+    function writeMediaSettings(s) {
+      try {
+        mkdirSync(dataDir, { recursive: true });
+        writeFileSync(MEDIA_SETTINGS, JSON.stringify(s, null, 2), 'utf8');
+        return true;
+      } catch (e) {
+        sdk.logger.warn('media-settings 写入失败：' + e.message);
+        return false;
+      }
+    }
+    const LOCAL_URL_RE = /^(?:https?:\/\/)?(?:127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0)(?::\d+)?(?:\/|$)/i;
+    /** 本地还是云端：运行时/本地适配器、或任一 url 字段指向回环 → 本地；其余一律按云端算（宁严不宽） */
+    function isLocalMediaProvider(p) {
+      if (!p || typeof p !== 'object') return false;
+      const kind = (p.source && p.source.kind) || '';
+      if (kind === 'runtime' || kind === 'local') return true;
+      for (const v of [p.baseUrl, p.endpoint, p.url, p.runtime && p.runtime.baseUrl, p.runtime && p.runtime.url, p.runtime && p.runtime.endpoint]) {
+        if (typeof v === 'string' && LOCAL_URL_RE.test(v)) return true;
+      }
+      if (p.runtime && (p.runtime.kind === 'local' || p.runtime.local === true)) return true;
+      if (p.local === true) return true;
+      return false;
+    }
+    function providerBrief(p) {
+      const models = (Array.isArray(p.models) ? p.models : []).map((m) => ({
+        id: m.id,
+        displayName: m.displayName || m.name || m.id,
+        supportsEdit: !!m.supportsEdit,
+        adapterAvailable: m.adapterAvailable !== false,
+        ratios: Array.isArray(m.ratios) ? m.ratios : [],
+        resolutions: Array.isArray(m.resolutions) ? m.resolutions : [],
+      }));
+      return {
+        providerId: p.providerId || p.id,
+        displayName: p.displayName || p.providerId || p.id,
+        local: isLocalMediaProvider(p),
+        authType: p.authType || null,
+        hasCredentials: p.hasCredentials !== false,
+        unavailableReason: p.unavailableReason || null,
+        defaultModelId: p.defaultModelId || null,
+        models,
+      };
+    }
+    async function readImageCatalog() {
+      const raw = await sdk.bus.request('provider:media-providers', { capability: 'image_generation' });
+      const providers = Object.values((raw && raw.providers) || {}).map(providerBrief);
+      // 注意：宿主动词只给 selection 策略（defaultConfigured 等），**不给具体 provider/model**
+      const selection = (raw && raw.selection) || null;
+      return { providers, selection };
+    }
+    /** 默认生图模型的真源是 user/preferences.json（App 读不到，走执行器）*/
+    async function readHostDefaultImageModel() {
+      const out = { ok: false, provider: null, model: null, error: null, source: 'user/preferences.json#imageGeneration.defaultImageModel' };
+      try {
+        const script = findExecutor();
+        if (!script) { out.error = MISSING_EXECUTOR_OUTPUT; return out; }
+        const perm = execChildPerms(script);
+        const hanaHome = join(dataDir, '..', '..');
+        const node = await resolveNode();
+        try {
+          const raw = execFileSync(node, [...perm, script, '--hana-home', hanaHome, 'image-default'], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, windowsHide: true });
+          const line = raw.trim().split('\n').filter(Boolean).pop() || '';
+          const j = JSON.parse(line);
+          return { ...out, ...j, source: out.source };
+        } catch (e) {
+          const txt = [e && e.stdout, e && e.stderr, e && e.message].filter(Boolean).join('\n').trim();
+          const line = txt.split('\n').filter(Boolean).pop() || '';
+          try { return { ...out, ...JSON.parse(line), source: out.source }; } catch { /* 落下去 */ }
+          out.error = String((e && e.message) || e);
+          return out;
+        }
+      } catch (e) {
+        out.error = 'image-default 异常：' + String((e && e.message) || e);
+        return out;
+      }
+    }
+
+    app.get('/media/state', async (c) => {
+      const confs = readMediaSettings().confirmations || {};
+      let cat;
+      try { cat = await readImageCatalog(); }
+      catch (e) {
+        return c.json({ ok: false, error: String((e && e.message) || e), code: (e && e.code) || null, hasDefault: false, current: null, providers: [], confirmations: confs });
+      }
+      const { providers, selection } = cat;
+      const def = await readHostDefaultImageModel();
+      let current = null;
+      if (def.ok && def.provider && def.model) {
+        const p = providers.find((x) => x.providerId === def.provider) || null;
+        const m = p ? (p.models.find((x) => x.id === def.model) || null) : null;
+        current = {
+          providerId: def.provider,
+          providerName: p ? p.displayName : def.provider,
+          modelId: def.model,
+          modelName: m ? m.displayName : def.model,
+          local: !!(p && p.local),
+          known: !!p,
+          hasCredentials: p ? p.hasCredentials : null,
+          unavailableReason: p ? p.unavailableReason : null,
+          confirmed: !!confs[def.provider + '/' + def.model],
+        };
+      }
+      return c.json({
+        ok: true,
+        hasDefault: !!current,
+        current,
+        defaultSource: def.source,
+        defaultError: def.ok ? null : def.error,
+        defaultConfiguredFlag: selection ? selection.defaultConfigured === true : null,
+        providers,
+        confirmations: confs,
+      });
+    });
+
+    /* ── Step2 · 云端确认门：按 providerId+modelId 记在衣橱自己的设置里，可撤销 ── */
+    app.post('/media/confirm', async (c) => {
+      const body = await c.req.json().catch(() => null);
+      const providerId = String((body && body.providerId) || '');
+      const modelId = String((body && body.modelId) || '');
+      if (!/^[A-Za-z0-9_.:-]{1,120}$/.test(providerId) || !/^[A-Za-z0-9_.:\/-]{1,160}$/.test(modelId)) {
+        return c.json({ ok: false, error: 'providerId/modelId 非法' }, 400);
+      }
+      const key = providerId + '/' + modelId;
+      const st = readMediaSettings();
+      st.confirmations = st.confirmations || {};
+      if (body && body.revoke) {
+        delete st.confirmations[key];
+        writeMediaSettings(st);
+        return c.json({ ok: true, revoked: true, key, confirmations: st.confirmations });
+      }
+      st.confirmations[key] = {
+        at: new Date().toISOString(),
+        providerName: String((body && body.providerName) || '').slice(0, 80),
+        modelName: String((body && body.modelName) || '').slice(0, 80),
+      };
+      const written = writeMediaSettings(st);
+      return c.json({ ok: written, confirmed: written, key, confirmations: st.confirmations, error: written ? undefined : '写入失败' });
+    });
+
+    /* ── Step2 · prompt 模板（预览用；模板只在 matte.mjs 里定义一份）── */
+    app.get('/media/prompt-sample', (c) => {
+      const subject = String(c.req.query('subject') || '一片银灰的树叶').slice(0, 120);
+      const style = String(c.req.query('style') || 'flat');
+      const bg = String(c.req.query('bg') || 'white');
+      return c.json({
+        ok: true,
+        prompt: buildPrompt({ subject, style, bg }),
+        styles: Object.entries(PROMPT_STYLES).map(([id, label]) => ({ id, label })),
+        bgColors: BG_COLORS,
+      });
+    });
+
+    /* ══ Step2 · 第 6 块：提交 → 轮询 → 后处理 → 候选 → 进素材库 ══
+       dryRun 只走本地合成图（不联网），用来验链；真实提交仍挡在确认门后面。 */
+    const GEN_DIR = join(dataDir, 'tmp', 'gen');
+    const GEN_TASKS = join(dataDir, 'gen-tasks.json');
+    function readGenTasks() {
+      try { const j = JSON.parse(readFileSync(GEN_TASKS, 'utf8')); return Array.isArray(j) ? j : []; } catch { return []; }
+    }
+    function writeGenTasks(list) {
+      try { mkdirSync(dataDir, { recursive: true }); writeFileSync(GEN_TASKS, JSON.stringify(list.slice(-60), null, 2), 'utf8'); return true; } catch { return false; }
+    }
+    /** 当前生图目标（默认模型 + 本地/云端判定）*/
+    async function currentTarget() {
+      const def = await readHostDefaultImageModel();
+      if (!def.ok || !def.provider || !def.model) {
+        return { ok: false, error: '没有默认生图模型：去「设置 → 模型」里指定一个，这里不猜、也不改你的偏好。', code: 'NO_DEFAULT' };
+      }
+      let cat;
+      try { cat = await readImageCatalog(); } catch (e) { return { ok: false, error: '读不到供应商目录：' + ((e && e.message) || e), code: 'NO_CATALOG' }; }
+      const p = cat.providers.find((x) => x.providerId === def.provider) || null;
+      const m = p ? (p.models.find((x) => x.id === def.model) || null) : null;
+      return {
+        ok: true,
+        providerId: def.provider,
+        providerName: p ? p.displayName : def.provider,
+        modelId: def.model,
+        modelName: m ? m.displayName : def.model,
+        local: !!(p && p.local),
+        hasCredentials: p ? p.hasCredentials : null,
+      };
+    }
+    async function runExecJson(args, { timeout = 60000 } = {}) {
+      const script = findExecutor();
+      if (!script) return { ok: false, error: MISSING_EXECUTOR_OUTPUT };
+      const perm = execChildPerms(script);
+      const node = await resolveNode();
+      // 执行器靠 --hana-home 认宿主要目；漏了它会回落 homedir()/.hanako，在 W 盘安装下直接 ENOENT。
+      const hanaHome = join(dataDir, '..', '..');
+      // 权限模型默认禁止 dlopen（ERR_DLOPEN_DISABLED），sharp 是原生模块 → 这个子进程要 --allow-addons。
+      // 只给本函数加，不动 execChildPerms：别的执行器不需要原生模块。
+      try {
+        const out = execFileSync(node, [...perm, '--allow-addons', script, '--hana-home', hanaHome, ...args], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, windowsHide: true, timeout });
+        const line = out.trim().split('\n').filter(Boolean).pop() || '';
+        try { return { ...JSON.parse(line), output: out.slice(-1500) }; } catch { return { ok: false, error: '执行器输出不是 JSON', output: out.slice(-1500) }; }
+      } catch (e) {
+        const out = [e && e.stdout, e && e.stderr].filter(Boolean).join('\n').trim();
+        const line = out.split('\n').filter(Boolean).pop() || '';
+        try { return { ...JSON.parse(line), output: out.slice(-1500) }; } catch { /* 落下去 */ }
+        return { ok: false, error: String((e && e.message) || e), output: out.slice(-1500) };
+      }
+    }
+
+    app.post('/media/generate', async (c) => {
+      const body = await c.req.json().catch(() => ({}));
+      const t = await currentTarget();
+      if (!t.ok) return c.json({ ok: false, code: t.code, error: t.error }, 409);
+      // dryRun 只在本机合成，不发任何网络请求 → 不该被云端确认门拦。门只管真发送。
+      const dryRun = !!body.dryRun;
+      const confs = readMediaSettings().confirmations || {};
+      const key = t.providerId + '/' + t.modelId;
+      if (!dryRun && !t.local && !confs[key]) {
+        return c.json({ ok: false, code: 'NEED_CONFIRM', error: '云端供应商首次发送需要确认', current: t }, 409);
+      }
+      const subject = String(body.subject || '').slice(0, 120) || '一片银灰的树叶';
+      const style = String(body.style || 'flat');
+      const bg = ['white', 'green'].includes(String(body.bg)) ? String(body.bg) : 'white';
+      const count = Math.max(1, Math.min(4, Number(body.count) || 1));
+      const maxEdge = [256, 384].includes(Number(body.maxEdge)) ? Number(body.maxEdge) : 384;
+      const prompt = buildPrompt({ subject, style, bg });
+      const localId = 'gen-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
+      const record = {
+        taskId: localId, localId, prompt, subject, style, bg, count, maxEdge,
+        providerId: t.providerId, modelId: t.modelId, modelName: t.modelName,
+        dryRun, createdAt: new Date().toISOString(), status: 'queued', files: [],
+      };
+      if (dryRun) {
+        const dir = join(GEN_DIR, localId);
+        mkdirSync(dir, { recursive: true });
+        for (let i = 0; i < count; i++) {
+          const out = join(dir, 'src-' + i + '.png');
+          const j = await runExecJson(['synth', '--out', out, '--seed', String((Date.now() % 97) + i * 13 + 1), '--bg', bg]);
+          if (j.ok) record.files.push({ name: basename(out), path: out });
+          else return c.json({ ok: false, code: 'SYNTH_FAILED', error: '本地合成图失败：' + (j.error || '未知'), output: j.output || null }, 500);
+        }
+        record.status = 'ready';
+      } else {
+        let r;
+        try {
+          r = await sdk.bus.request('media:generate-image', {
+            scope: 'app',
+            input: { prompt, providerId: t.providerId, modelId: t.modelId, deliveryMode: 'response', options: {} },
+          });
+        } catch (e) {
+          return c.json({ ok: false, code: 'SUBMIT_FAILED', error: '提交失败：' + ((e && e.message) || e) }, 502);
+        }
+        const hostId = (r && (r.taskId || (Array.isArray(r.tasks) && r.tasks[0] && r.tasks[0].taskId))) || null;
+        const inlineFiles = Array.isArray(r && r.files) ? r.files : [];
+        sdk.logger.info('media-generate raw: ' + JSON.stringify({ ok: r && r.ok, kind: r && r.kind, taskId: hostId, status: r && r.status, inline: inlineFiles.length, keys: Object.keys((inlineFiles[0] && typeof inlineFiles[0] === 'object') ? inlineFiles[0] : {}) }).slice(0, 400));
+        record.taskId = hostId || localId;
+        record.hostTaskId = hostId;
+        record.batchId = (r && r.batchId) || null;
+        record.hostOk = !!(r && r.ok);
+        record.status = (r && r.status) || 'submitted';
+        if (inlineFiles.length) {
+          // response 投递：产物可能直接内联回来 → 落盘当源图，后面走同一条后处理链
+          const dir = join(GEN_DIR, localId);
+          mkdirSync(dir, { recursive: true });
+          const saved = [];
+          for (let i = 0; i < inlineFiles.length; i++) {
+            const f = inlineFiles[i];
+            const src = typeof f === 'string' ? f : String((f && (f.dataUrl || f.data || f.base64 || f.url)) || '');
+            const m = /^data:(image\/[a-z0-9.+-]+);base64,([\s\S]+)$/i.exec(src);
+            if (!m) continue;
+            const ext = /png/i.test(m[1]) ? 'png' : /webp/i.test(m[1]) ? 'webp' : 'jpg';
+            const out = join(dir, 'src-' + i + '.' + ext);
+            try { writeFileSync(out, Buffer.from(m[2], 'base64')); saved.push({ name: basename(out), path: out }); } catch { /* 坏图跳过 */ }
+          }
+          record.files = saved;
+          record.inline = true;
+          record.status = saved.length ? 'ready' : 'failed';
+          if (!saved.length) record.failReason = '宿主返回了内联产物，但不是 dataURL 形态';
+        } else if (!hostId) {
+          record.status = 'failed';
+          record.failReason = '宿主既没返回 taskId 也没返回内联产物';
+        }
+      }
+      const list = readGenTasks(); list.push(record); writeGenTasks(list);
+      sdk.logger.info('media-generate: ' + record.taskId + ' dryRun=' + record.dryRun + ' status=' + record.status + ' count=' + count);
+      return c.json({ ok: true, taskId: record.taskId, prompt, target: t, dryRun: record.dryRun, count, maxEdge, status: record.status });
+    });
+
+    app.get('/media/task', async (c) => {
+      const id = String(c.req.query('id') || '');
+      const list = readGenTasks();
+      const rec = list.find((x) => x.taskId === id) || null;
+      if (!rec) return c.json({ ok: false, error: '未知任务' }, 404);
+      if (rec.dryRun) {
+        return c.json({ ok: true, taskId: id, status: rec.status, dryRun: true, files: rec.files, prompt: rec.prompt });
+      }
+      let t = null;
+      try { t = await sdk.media.getTask(rec.hostTaskId || id, { scope: 'own' }); }
+      catch (e) { return c.json({ ok: false, code: 'POLL_FAILED', error: '轮询失败：' + ((e && e.message) || e), status: rec.status }, 502); }
+      if (!t) return c.json({ ok: false, code: 'NO_TASK', error: '宿主没有这个任务', status: rec.status }, 404);
+      let files = [];
+      const ready = ['ready', 'succeeded', 'success', 'completed', 'done'].includes(String(t.status));
+      if (ready) {
+        try {
+          const rr = await sdk.media.getTaskResources(rec.hostTaskId || id, { scope: 'own' });
+          files = ((rr && rr.resources) || []).map((x) => ({
+            name: x.name,
+            path: x.resource && x.resource.kind === 'local-file' ? x.resource.path : null,
+            resource: x.resource || null,
+          })).filter((x) => x.path);
+        } catch (e) { /* 资源还没落地，下次轮询再说 */ }
+      }
+      rec.status = t.status || rec.status;
+      rec.failReason = t.failReason || null;
+      if (files.length) rec.files = files;
+      writeGenTasks(list);
+      return c.json({ ok: true, taskId: id, status: rec.status, failReason: rec.failReason, files: rec.files, prompt: rec.prompt });
+    });
+
+    app.post('/media/collect', async (c) => {
+      try {
+      const body = await c.req.json().catch(() => ({}));
+      const id = String(body.taskId || '');
+      const list = readGenTasks();
+      const rec = list.find((x) => x.taskId === id);
+      if (!rec) return c.json({ ok: false, error: '未知任务' }, 404);
+      const maxEdge = [256, 384].includes(Number(body.maxEdge)) ? Number(body.maxEdge) : (rec.maxEdge || 384);
+      // App 进程不一定有源图所在目录（如宿主 plugin-data）的读权限，existsSync 会抛 EACCES。
+      // 读不到就当它在 —— 真正读文件的是执行器子进程，它有更宽的读权。
+      const safeExists = (p) => { try { return existsSync(p); } catch { return true; } };
+      const srcs = (rec.files || []).filter((x) => x && x.path && safeExists(x.path));
+      if (!srcs.length) {
+        return c.json({ ok: false, code: 'NO_FILES', error: '任务还没有可用文件（状态 ' + (rec.status || '?') + '）', status: rec.status }, 409);
+      }
+      const dir = join(GEN_DIR, id);
+      mkdirSync(dir, { recursive: true });
+      const candidates = [];
+      for (let i = 0; i < srcs.length; i++) {
+        const out = join(dir, 'cand-' + i + '.webp');
+        const j = await runExecJson(['matte', '--in', srcs[i].path, '--out', out, '--bg', rec.bg || 'white', '--max-edge', String(maxEdge)]);
+        candidates.push({
+          index: i, name: basename(out), file: j.ok ? out : null,
+          pass: !!j.pass, reasons: j.reasons || [], metrics: j.metrics || null,
+          w: j.width || null, h: j.height || null, size: j.size || null,
+          error: j.ok ? null : (j.error || '后处理失败'),
+        });
+      }
+      rec.maxEdge = maxEdge;
+      rec.candidates = candidates.map((x) => ({ name: x.name, pass: x.pass, w: x.w, h: x.h, size: x.size }));
+      writeGenTasks(list);
+      sdk.logger.info('media-collect: ' + id + ' 候选 ' + candidates.length + ' 过质检 ' + candidates.filter((x) => x.pass).length);
+      return c.json({ ok: true, taskId: id, maxEdge, candidates });
+      } catch (e) {
+        sdk.logger.warn('media-collect 异常: ' + ((e && e.stack) || e));
+        return c.json({ ok: false, code: 'COLLECT_FAILED', error: String((e && e.message) || e), stack: String((e && e.stack) || '').slice(0, 600) }, 500);
+      }
+    });
+
+    app.get('/media/candidate', (c) => {
+      const task = String(c.req.query('task') || '');
+      const name = String(c.req.query('name') || '');
+      if (!/^[A-Za-z0-9._-]{1,48}$/.test(task) || !/^[A-Za-z0-9._-]{1,48}$/.test(name)) return c.text('bad name', 400);
+      const p = join(GEN_DIR, task, name);
+      if (!existsSync(p)) return c.text('not found', 404);
+      return c.body(readFileSync(p), 200, { 'content-type': 'image/webp', 'cache-control': 'max-age=120' });
+    });
+
+    /* 选一张：进素材库 + 立即加为图层，走 Step 1 的热通道 */
+    app.post('/media/use', async (c) => {
+      const body = await c.req.json().catch(() => ({}));
+      const task = String(body.taskId || '');
+      const name = String(body.name || '');
+      const packId = String(body.packId || '');
+      if (!isValidPackId(packId)) return c.json({ ok: false, error: 'packId 非法' }, 400);
+      if (!/^[A-Za-z0-9._-]{1,48}$/.test(task) || !/^[A-Za-z0-9._-]{1,48}$/.test(name)) return c.json({ ok: false, error: '候选名非法' }, 400);
+      const src = join(GEN_DIR, task, name);
+      if (!existsSync(src)) return c.json({ ok: false, error: '候选文件不在了' }, 404);
+      const buf = readFileSync(src);
+      if (!buf.length) return c.json({ ok: false, error: '空图' }, 400);
+      const asset = createHash('sha1').update(buf).digest('hex').slice(0, 8) + '.webp';
+      try { mkdirSync(decoDir, { recursive: true }); writeFileSync(join(decoDir, asset), buf); }
+      catch (e) { return c.json({ ok: false, error: '素材写入失败：' + e.message }, 500); }
+      const f = join(skinsDir, packId, 'skin.json');
+      if (!existsSync(f)) return c.json({ ok: false, error: '包不存在', asset: { file: asset } }, 404);
+      const pack = JSON.parse(readFileSync(f, 'utf8'));
+      const d = (pack.deco && typeof pack.deco === 'object') ? pack.deco : {};
+      const layers = Array.isArray(d.layers) ? d.layers.slice() : [];
+      if (layers.length >= 24) return c.json({ ok: false, error: '最多 24 层', asset: { file: asset } }, 400);
+      layers.push({
+        id: 'l-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+        name: String(body.label || 'AI 生成').slice(0, 40),
+        enabled: true, asset, anchor: 'user-bubble', slot: 'after',
+        pos: { edge: 'top-right', x: 4, y: 4 }, size: { w: 20, h: 20 },
+        opacity: 0.9, rotate: 0, blend: 'normal', repeat: 'single',
+      });
+      pack.deco = { version: 1, layers: sanitizeDecoLayers(layers), hardcoded: sanitizeHardcoded(d.hardcoded) };
+      writeFileSync(f, JSON.stringify(pack, null, 2), 'utf8');
+      const r = await runDecoRefresh(packId);
+      const hot = r.json || { flipped: false, note: r.error || (r.output || '').slice(-200) || '执行器无输出' };
+      sdk.logger.info('media-use: ' + asset + ' → ' + packId + ' flipped=' + !!(hot && (hot.flipped || (hot.flip && hot.flip.flipped))));
+      return c.json({ ok: true, asset: { file: asset, size: buf.length }, layer: pack.deco.layers[pack.deco.layers.length - 1], layers: pack.deco.layers.length, hot });
+    });
 
     // 读单个包的完整内容（工作台要用配色表）
     app.get('/skins/:packId', (c) => {
@@ -1164,3 +1742,4 @@ export default defineApp(async (sdk) => {
 
   await sdk.logger.info('skin-wardrobe v2 后端就绪，库存 ' + listSkins().length + ' 个');
 });
+// step6 · 第 6 块路由已接入（提交→轮询→后处理→候选→素材库）
