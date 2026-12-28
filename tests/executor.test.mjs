@@ -47,8 +47,9 @@ console.log('[1] 双套 + manual 干跑（§3.1）');
   const out = r.stdout;
   check('报告生成两套 CSS（-dark / -light）',
     out.includes('hana-dual-manual-dark.css') && out.includes('hana-dual-manual-light.css'));
-  check('报告注册两条（-dark / -light）',
-    (out.match(/注册表插入 hana-dual-manual-(dark|light)/g) || []).length === 2);
+  // v0.9.1 起 enable 每套主题同时生成 -live 热副卡镜像，干跑报告改为「生成 CSS + 镜像」（不再打印「注册表插入」）
+  check('报告两套 -live 镜像（-dark / -light）',
+    (out.match(/镜像 hana-dual-manual-(dark|light)-live\.css/g) || []).length === 2);
   check('manual 不动 auto 指针（出现「仅注册两条」且无 autoLightDefault →）',
     out.includes('仅注册两条') && !out.includes('autoLightDefault'));
   check('干跑未改动任何文件（无「已备份」且无 CSS 落盘）', r.code === 0 && !out.includes('已备份'));
@@ -64,9 +65,9 @@ console.log('[1b] 双套 + auto 干跑（§3.4）');
   const r = runExec(home, []);
   cleanup(home);
   const out = r.stdout;
-  check('报告两套 CSS + 两条注册',
+  check('报告两套 CSS + 两套 -live 镜像',
     out.includes('hana-dual-auto-dark.css') && out.includes('hana-dual-auto-light.css') &&
-    (out.match(/注册表插入 hana-dual-auto-(dark|light)/g) || []).length === 2);
+    (out.match(/镜像 hana-dual-auto-(dark|light)-live\.css/g) || []).length === 2);
   // 规格 §3.4 修订（2026-11-09，glados 复核 B2）：auto 指针手术本版关闭。
   // 原先这条断言要求「报告 auto 从 warm-paper/midnight → 本包」，属于旧设计；
   // 保留会与规格矛盾，故改为验证「明确拒绝 + 不声称改了指针」。

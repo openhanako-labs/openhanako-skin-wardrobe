@@ -1,7 +1,6 @@
 待办 1 条（干跑，加 --apply 才真做）
 
 [b1] enable  luna-old
-   生成 CSS hana-luna-old.css（19 KB）
-   注册表插入 hana-luna-old
+   生成 CSS hana-luna-old.css（38 KB）+ 镜像 hana-luna-old-live.css
 
 （干跑结束，未改动任何文件）
